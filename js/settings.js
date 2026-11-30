@@ -10,6 +10,15 @@ export const DEFAULTS = {
   bionic: false,
   rsvp: false,
   wpm: 250,
+  rsvpRampFrom: 50,      // RSVP starts this many wpm slower after each resume…
+  rsvpRamp: 20,          // …and speeds up to `wpm` over this many seconds
+  rsvpVary: 25,          // then drifts ±this many wpm (slow waves), easier on the eyes
+  rsvpEndPause: 300,     // ms on the last word of a sentence (the whole sentence is no longer shown)
+  rsvpDialoguePause: 300, // extra ms when that sentence is dialogue
+  rsvpDialogue: 'italic', // how RSVP shows dialogue words: italic / grey / none
+  rsvpChapterPause: 2500, // ms on a chapter title (or the last word before a chapter without one)
+  eyeRest: 5,            // RSVP: rest the eyes every N minutes of reading (0 = off)…
+  eyeRestFor: 20,        // …for this many seconds, with a countdown
   sceneBreaks: true,     // * * * on the first sentence after a scene / point-of-view change (#42)
   auto: false,
   autoBase: 900,         // ms pause after a sentence is fully shown…

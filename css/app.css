@@ -71,8 +71,14 @@ select { background:var(--panel); border:1px solid var(--line); border-radius:8p
   text-align:var(--read-align); white-space:pre-wrap; overflow-wrap:break-word; text-shadow:var(--glow); user-select:text; -webkit-user-select:text; }
 #text .h { visibility:hidden; }
 #text.heading { text-align:center; font-weight:700; letter-spacing:.5px; color:var(--accent); }
-#text.rsvp { text-align:center; font-size:calc(var(--read-size) * 1.6); }
-#text .orp { color:#ff4d4d; }
+/* RSVP (#45): the fixation letter on the exact middle of the screen, long words shrink to fit */
+#text.rsvp { display:grid; grid-template-columns:1fr auto 1fr; white-space:pre; text-align:left;
+  font-size:min(calc(var(--read-size) * 1.6), calc((100vw - 48px) / var(--rsvp-n, 1) / .62)); }
+#text.rsvp::before { grid-column:1 / -1; }
+#text.rsvp .rl { text-align:right; }
+#text .orp { color:#ff4d4d; font-weight:700; }
+#text.dlg-italic { font-style:italic; }
+#text.dlg-grey { opacity:.72; }
 /* scene / point-of-view change (#42): * * * above the first sentence of the new scene, which fades in */
 #textBox.scene #text::before { content:'*\a0\a0*\a0\a0*'; display:block; text-align:center; color:var(--accent);
   font-size:1em; line-height:1; margin-bottom:.6em; font-weight:700; letter-spacing:0; }
@@ -84,6 +90,13 @@ select { background:var(--panel); border:1px solid var(--line); border-radius:8p
 #pauseMark small { position:absolute; left:0; right:0; bottom:calc(env(safe-area-inset-bottom) + 34px); text-align:center;
   font:12px var(--ui); color:var(--dim); opacity:.8; }
 #reader.paused #pauseMark { display:grid; }
+#reader.resting #pauseMark { display:none !important; }
+/* eye rest (#48) */
+#eyeRest { position:absolute; inset:0; z-index:4; display:grid; place-content:center; justify-items:center; gap:14px;
+  background:var(--bg); color:var(--fg); text-align:center; padding:24px; pointer-events:none; }
+#eyeRest[hidden] { display:none; }
+#eyeRest b { font:700 72px var(--ui); color:var(--accent); line-height:1; }
+#eyeRest small { color:var(--dim); }
 body.minimal .hide-minimal { visibility:hidden; }
 
 /* Night dim (#37): a still black layer over everything (compositor-only). Dimming in the page lets the phone's own

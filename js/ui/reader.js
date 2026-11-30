@@ -16,7 +16,8 @@ const textEl = $('#text'), boxEl = $('#textBox'), readerEl = $('#reader');
 
 let book = null;      // { id, parsed, state }
 let S = null;         // settings of the current book (#28)
-const R = { idx: 0, chars: [], fn: [], shown: 0, phase: 'idle', paused: false, timer: null, holdLeft: 0, holdStart: 0, words: [], wi: 0, nonSpace: 0 };
+const R = { idx: 0, chars: [], fn: [], shown: 0, phase: 'idle', paused: false, timer: null, holdLeft: 0, holdStart: 0, words: [], wi: 0, nonSpace: 0,
+  quote: null, fresh: false, rampT0: 0 };
 let onExit = () => {};
 
 // ---------------------------------------------------------------- public
@@ -30,7 +31,7 @@ export function openReader(b, { exit }) {
 }
 export function closeReader() {
   if (book) { R.paused = true; track(); }
-  setFullscreen(false); closeViewer(); closeSheets(); clear(); R.phase = 'idle'; keepAwake(false); persist(); flushAll(); closeAssets(); book = null;
+  endRest(); setFullscreen(false); closeViewer(); closeSheets(); clear(); R.phase = 'idle'; keepAwake(false); persist(); flushAll(); closeAssets(); book = null;
 }
 
 // ---------------------------------------------------------------- reading records (#40)
@@ -67,12 +68,15 @@ function show(i, { instant = false } = {}) {
   updateHud();
   track();
   persist();
+  R.fresh = false;
   if (S.rsvp && !heading && !instant) {
     textEl.classList.add('rsvp');
-    R.words = text.split(/\s+/).filter(Boolean); R.wi = 0; R.phase = 'typing';
-    if (!R.paused) rsvpTick();
+    R.words = rsvpTokens(text); R.wi = 0; R.phase = 'typing'; R.quote = quoteDepthAt(R.idx);
+    if (!R.paused) { if (eyeRestDue()) startRest(); else rsvpTick(); }
     return;
   }
+  // Shown whole in RSVP mode (open, prev / next, chapter jump): resuming plays it from its first word (#44).
+  R.fresh = !!S.rsvp && !heading;
   build(text, heading);
   if (instant || !S.typewriter || S.rsvp) return finishTyping();
   R.phase = 'typing';
@@ -116,28 +120,139 @@ function followCursor(el) {        // long sentences: keep the line being typed 
   if (bottom > boxEl.clientHeight - 8) boxEl.scrollTop += bottom - boxEl.clientHeight + 40;
 }
 
+// ---------------------------------------------------------------- RSVP (#44–#51)
+// Tokens: punctuation standing alone (French spacing: « mot », vraiment ?, — Oui) sticks to its word, so
+// « Bonjour » is one frame and a longer quote opens on « Je and closes on viens » (#50).
+const OPENERS = /^[«“‘„"'(\[¿¡—–-]+$/;
+function rsvpTokens(text) {
+  const raw = text.split(/\s+/).filter(Boolean), out = [];
+  let carry = '';
+  raw.forEach((t, i) => {
+    if (!/[\p{L}\p{N}]/u.test(t)) {
+      if (OPENERS.test(t) && i < raw.length - 1) { carry += t + ' '; return; }
+      if (out.length) { out[out.length - 1] += ' ' + t; return; }
+      carry += t + ' '; return;
+    }
+    out.push(carry + t); carry = '';
+  });
+  if (carry.trim()) out.push(carry.trim());
+  return out;
+}
+// The letter the eye fixes (optimal recognition point), counted on the word itself, not its punctuation.
+function orpIndex(tok) {
+  const s = tok.search(/[\p{L}\p{N}]/u); if (s < 0) return 0;
+  const core = tok.slice(s).match(/^[\p{L}\p{N}\p{M}'’-]*[\p{L}\p{N}\p{M}]/u)?.[0] || tok[s];
+  const n = core.length;
+  let p = s + (n <= 1 ? 0 : Math.floor((n - 1) / 2.5) + (n > 5 ? 1 : 0));
+  while (p < s + n - 1 && !/[\p{L}\p{N}]/u.test(tok[p])) p++;        // c’est, dit-il: never on ’ or -
+  return p;
+}
+
+// Dialogue (#46): a paragraph opening with a dash is dialogue; so is anything between « » / “ ” (which can span
+// sentences, so the depth at the start of a sentence is counted from its paragraph's first sentence).
+const QUOTE_DELTA = t => (t.match(/[«“]/g)?.length || 0) - (t.match(/[»”]/g)?.length || 0);
+const DASH_LINE = /^[—–-]\s/;
+function paraStart(i) {
+  const ps = book.parsed.paras; if (!ps?.length) return i;
+  let lo = 0, hi = ps.length - 1, ans = 0;
+  while (lo <= hi) { const m = (lo + hi) >> 1; if (ps[m] <= i) { ans = m; lo = m + 1; } else hi = m - 1; }
+  return ps[ans];
+}
+function quoteDepthAt(i) {
+  const p = paraStart(i); let d = 0;
+  for (let k = p; k < i; k++) d = Math.max(0, d + QUOTE_DELTA(sentences()[k]));
+  return { dash: DASH_LINE.test(sentences()[p] || ''), depth: d };
+}
+const isDialogue = i => { const q = quoteDepthAt(i); return q.dash || q.depth > 0 || /[«“”»]/.test(sentences()[i]); };
+
+// Speed (#47): after each resume start rsvpRampFrom slower and reach `wpm` in rsvpRamp seconds; then drift by up to
+// ±rsvpVary along two slow waves (47 s and 17 s), so the pace never feels mechanical.
+function rsvpWpm() {
+  const t = (performance.now() - R.rampT0) / 1000, ramp = S.rsvpRamp;
+  let w = S.wpm;
+  if (t < ramp) w -= S.rsvpRampFrom * (1 - t / ramp);
+  else { const u = t - ramp; w += S.rsvpVary * (0.6 * Math.sin(u * 2 * Math.PI / 47) + 0.4 * Math.sin(u * 2 * Math.PI / 17)); }
+  return Math.max(50, w);
+}
+
+// The fixation letter sits on the exact middle of the screen for every word (#45): left part right-aligned,
+// fixation letter, right part left-aligned. Bionic: everything up to the fixation letter is bold.
+function renderWord(tok, dialogue) {
+  const p = orpIndex(tok), chars = [...tok.slice(0, p)], rest = tok.slice(p), o = [...rest][0] || '';
+  const right = rest.slice(o.length);
+  const l = document.createElement(S.bionic ? 'b' : 'span'); l.className = 'rl'; l.textContent = chars.join('');
+  const m = document.createElement('b'); m.className = 'orp'; m.textContent = o;
+  const r = document.createElement('span'); r.className = 'rr'; r.textContent = right;
+  textEl.textContent = '';
+  textEl.append(l, m, r);
+  textEl.style.setProperty('--rsvp-n', 2 * Math.max(chars.length, [...right].length) + 1);
+  textEl.classList.toggle('dlg-italic', dialogue && S.rsvpDialogue === 'italic');
+  textEl.classList.toggle('dlg-grey', dialogue && S.rsvpDialogue === 'grey');
+}
+
 function rsvpTick() {
   if (R.paused || R.phase !== 'typing') return;
-  if (R.wi >= R.words.length) { textEl.classList.remove('rsvp'); build(sentences()[R.idx], false); return finishTyping(); }
-  const w = R.words[R.wi++];
-  const p = w.length <= 1 ? 0 : Math.floor((w.length - 1) / 2.5) + (w.length > 5 ? 1 : 0);
-  textEl.innerHTML = '';
-  textEl.append(w.slice(0, p)); const o = document.createElement('span'); o.className = 'orp'; o.textContent = w[p] || ''; textEl.append(o, w.slice(p + 1));
+  if (R.wi >= R.words.length) return finishTyping();
+  const w = R.words[R.wi++], q = R.quote;
+  const opens = /[«“]/.test(w);
+  q.depth = Math.max(0, q.depth + QUOTE_DELTA(w));
+  renderWord(w, q.dash || q.depth > 0 || opens || /[»”]/.test(w));
   audio.blip(S.sound);
-  const pause = /[.!?…:;]$/.test(w) ? 2 : /,$/.test(w) ? 1.5 : 1;
-  R.timer = setTimeout(rsvpTick, 60000 / S.wpm * pause);
+  const last = R.wi >= R.words.length;        // its pause comes from rsvpEndPause (finishTyping)
+  const pause = last ? 1 : /[.!?…:;][»”"')\]]*$/.test(w) ? 2 : /,[»”"')\]]*$/.test(w) ? 1.5 : 1;
+  R.timer = setTimeout(rsvpTick, 60000 / rsvpWpm() * pause);
+}
+
+// Chapter change (#51): one pause per chapter: on its title, or on the last word before it when it has none.
+function chapterPauseAt(i) {
+  if (!S.rsvp) return 0;
+  const starts = i2 => book.parsed.chapters.some(c => c.start === i2);
+  const heading = i2 => book.parsed.headings.includes(i2);
+  return heading(i) || (starts(i + 1) && !heading(i + 1)) ? S.rsvpChapterPause : 0;
 }
 
 function finishTyping() {
   clear();
-  if (R.phase === 'typing' && S.rsvp && R.wi < R.words.length) { R.wi = R.words.length; return rsvpTick(); }
+  const rsvp = textEl.classList.contains('rsvp');
+  // RSVP in auto mode flows into the next sentence on its last word (#44); manual RSVP still shows the sentence.
+  if (rsvp && !S.auto) { textEl.className = ''; build(sentences()[R.idx], false); }
   R.chars.forEach(c => { c.className = ''; });
   R.fn.forEach(f => f.el.classList.remove('h'));
   R.shown = R.chars.length;
   R.phase = 'holding';
-  R.holdLeft = S.autoBase + (S.rsvp ? 0 : sentences()[R.idx].length * S.autoPerChar) + (picsAt.has(R.idx) ? 2500 : 0)
-    + (S.sceneBreaks && sceneAt(R.idx + 1) ? 1500 : 0);    // a beat before the scene changes (#42)
+  const extra = (picsAt.has(R.idx) ? 2500 : 0) + (S.sceneBreaks && sceneAt(R.idx + 1) ? 1500 : 0)   // a beat before the scene changes (#42)
+    + chapterPauseAt(R.idx);
+  R.holdLeft = extra + (rsvp ? S.rsvpEndPause + (isDialogue(R.idx) ? S.rsvpDialoguePause : 0)
+    : S.rsvp ? (chapterPauseAt(R.idx) ? 0 : S.autoBase) : S.autoBase + sentences()[R.idx].length * S.autoPerChar);
   hold();
+}
+
+// Eye rest (#48): every `eyeRest` minutes of RSVP reading, a `eyeRestFor` s countdown, then reading goes on.
+// A pause at least as long as the rest counts as one.
+const EYE = { acc: 0, last: 0, pausedAt: 0, resting: false, left: 0, timer: null };
+function eyeClock() {
+  const now = performance.now();
+  if (EYE.last) EYE.acc += now - EYE.last;
+  EYE.last = R.paused || !S.rsvp ? 0 : now;
+}
+function eyeRestDue() { eyeClock(); return S.rsvp && S.eyeRest > 0 && EYE.acc >= S.eyeRest * 60000; }
+function startRest() {
+  setPaused(true);
+  EYE.acc = 0; EYE.resting = true; EYE.left = S.eyeRestFor;
+  textEl.textContent = '';
+  readerEl.classList.add('resting'); $('#eyeRest').hidden = false;
+  $('#eyeCount').textContent = EYE.left;
+  updateWake();
+  EYE.timer = setInterval(() => {
+    if (--EYE.left > 0) { $('#eyeCount').textContent = EYE.left; return; }
+    endRest(); audio.next(S.sound); setPaused(false);
+  }, 1000);
+}
+function endRest() {
+  if (!EYE.resting) return;
+  clearInterval(EYE.timer); EYE.resting = false;
+  readerEl.classList.remove('resting'); $('#eyeRest').hidden = true;
+  updateWake();
 }
 
 function hold() {
@@ -155,19 +270,27 @@ function next(auto = false) {
 }
 
 function setPaused(p) {
+  endRest();                                   // any pause / resume / page turn ends an eye rest (#48)
   if (p === R.paused) return;
   if (p && R.phase === 'holding' && R.timer) R.holdLeft = Math.max(400, R.holdLeft - (performance.now() - R.holdStart));
   R.paused = p; clear();
   track();
+  eyeClock();
+  if (p) EYE.pausedAt = performance.now();
+  else {
+    if (performance.now() - EYE.pausedAt >= S.eyeRestFor * 1000) EYE.acc = 0;
+    R.rampT0 = performance.now();              // every resume speeds up from rsvpRampFrom slower (#47)
+  }
   readerEl.classList.toggle('paused', p);
   updateWake();
   if (!p) {
-    if (R.phase === 'typing') (S.rsvp && R.words.length && textEl.classList.contains('rsvp') ? rsvpTick : tick)();
+    if (S.rsvp && R.fresh) show(R.idx);        // sentence shown whole → RSVP from its first word (#44)
+    else if (R.phase === 'typing') (S.rsvp && R.words.length && textEl.classList.contains('rsvp') ? rsvpTick : tick)();
     else if (R.phase === 'holding') hold();
   }
 }
 
-function updateWake() { keepAwake(!!book && S.keepAwake && (S.auto || S.rsvp) && !R.paused); }
+function updateWake() { keepAwake(!!book && S.keepAwake && (S.auto || S.rsvp) && (!R.paused || EYE.resting)); }
 function persist() { if (book) saveState(book.id, { ...book.state, index: R.idx, settings: S }); }
 
 // ---------------------------------------------------------------- input
@@ -186,17 +309,30 @@ $('#stage').addEventListener('click', e => {
   if (selAtDown || !getSelection().isCollapsed) { selAtDown = false; return; }
   audio.unlock();
   const x = e.clientX / window.innerWidth;
-  if (x > 0.7) { if (R.phase === 'typing') finishTyping(); else { setPaused(false); next(); } }
+  if (S.rsvp && x > 0.7) rsvpStep(1);
+  else if (S.rsvp && x < 0.3) rsvpStep(-1);
+  else if (x > 0.7) { if (R.phase === 'typing') finishTyping(); else { setPaused(false); next(); } }
   else if (x < 0.3) { setPaused(false); show(R.idx - 1, { instant: true }); }
   else setPaused(!R.paused);
 });
+// RSVP prev / next (#44 #49): pause and show the sentence whole. Back first shows the current sentence whole when
+// it was only seen word by word; resuming then plays it from its first word.
+function rsvpStep(d) {
+  setPaused(true);
+  const whole = !textEl.classList.contains('rsvp');
+  if (d < 0) return show(whole ? R.idx - 1 : R.idx, { instant: true });
+  if (R.idx >= sentences().length - 1) return show(R.idx, { instant: true });
+  audio.next(S.sound);
+  countRead(R.idx);
+  show(R.idx + 1, { instant: true });
+}
 document.addEventListener('keydown', e => {
   if (!book) return;
   track();
   if (!$('#viewer').hidden) { if (e.key === 'Escape') closeViewer(); return; }
   if (!$('#sheetBg').hidden) return;                          // typing in a sheet (notes) must not turn pages
   if (e.key === 'ArrowRight' || e.key === ' ') { e.preventDefault(); $('#stage').dispatchEvent(new MouseEvent('click', { clientX: innerWidth * 0.9 })); }
-  if (e.key === 'ArrowLeft') show(R.idx - 1, { instant: true });
+  if (e.key === 'ArrowLeft') { if (S.rsvp) rsvpStep(-1); else show(R.idx - 1, { instant: true }); }
   if (e.key === 'p') setPaused(!R.paused);
 });
 $('#btnAuto').onclick = () => { audio.unlock(); set('auto', !S.auto); };
@@ -297,10 +433,20 @@ const SCHEMA = [
   ['Reading'],
   ['typewriter', 'Typewriter effect', 'toggle'],
   ['cps', 'Typing speed', 'step', { step: 5, min: 5, max: 200, fmt: v => v + ' cps' }],
+  ['sceneBreaks', 'Mark scene changes (* * *)', 'toggle'],
+  ['RSVP & bionic'],
   ['bionic', 'Bionic reading', 'toggle'],
   ['rsvp', 'RSVP (word by word)', 'toggle'],
-  ['sceneBreaks', 'Mark scene changes (* * *)', 'toggle'],
-  ['wpm', 'RSVP speed', 'step', { step: 25, min: 50, max: 1000, fmt: v => v + ' wpm' }],
+  ['wpm', 'RSVP speed', 'step', { step: 10, min: 50, max: 1000, fmt: v => v + ' wpm' }],
+  ['rsvpRampFrom', 'Start slower by', 'step', { step: 10, min: 0, max: 200, fmt: v => v ? '−' + v + ' wpm' : 'off' }],
+  ['rsvpRamp', 'Speed-up time', 'step', { step: 5, min: 0, max: 120, fmt: v => v + ' s' }],
+  ['rsvpVary', 'Speed variation', 'step', { step: 5, min: 0, max: 100, fmt: v => v ? '±' + v + ' wpm' : 'off' }],
+  ['rsvpEndPause', 'Pause at sentence end', 'step', { step: 50, min: 0, max: 3000, fmt: v => (v / 1000).toFixed(2) + ' s' }],
+  ['rsvpDialoguePause', 'Extra after dialogue', 'step', { step: 50, min: 0, max: 3000, fmt: v => '+' + (v / 1000).toFixed(2) + ' s' }],
+  ['rsvpDialogue', 'Dialogue style', 'select', ['italic', 'grey', 'none']],
+  ['rsvpChapterPause', 'Pause at chapter change', 'step', { step: 250, min: 0, max: 10000, fmt: v => (v / 1000).toFixed(2) + ' s' }],
+  ['eyeRest', 'Eye rest every', 'step', { step: 1, min: 0, max: 60, fmt: v => v ? v + ' min' : 'off' }],
+  ['eyeRestFor', 'Eye rest length', 'step', { step: 5, min: 5, max: 120, fmt: v => v + ' s' }],
   ['Auto mode'],
   ['auto', 'Auto mode', 'toggle'],
   ['autoBase', 'Pause after sentence', 'step', { step: 100, min: 0, max: 5000, fmt: v => (v / 1000).toFixed(1) + ' s' }],

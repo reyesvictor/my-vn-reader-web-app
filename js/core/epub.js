@@ -1,10 +1,10 @@
-// EPUB → { meta, sentences, headings, chapters, images, notes, footnotes, breaks } — browser only (DOMParser).
+// EPUB → { meta, sentences, headings, chapters, images, notes, footnotes, breaks, paras } — browser only (DOMParser).
 // Reads files in SPINE order (#9) and builds chapters from the real table of contents (nav.xhtml or toc.ncx),
 // including chapters that start at an #anchor in the middle of a file.
 import { unzip } from './zip.js';
 import { splitParagraph, normalizeSpace, SPLITTER_VERSION } from './splitter.js';
 
-export const PARSER_VERSION = 103 + SPLITTER_VERSION;   // bump to force re-parsing cached books
+export const PARSER_VERSION = 104 + SPLITTER_VERSION;   // bump to force re-parsing cached books
 
 const BLOCK = new Set(['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'blockquote', 'section', 'article',
   'header', 'footer', 'aside', 'dt', 'dd', 'pre', 'table', 'tr', 'td', 'th', 'figure', 'figcaption', 'ul', 'ol',
@@ -61,6 +61,7 @@ export async function parseEpub(buffer) {
 
   // ---- text ----
   const sentences = [], headings = [], images = [], notes = {}, footnotes = {};
+  const paras = [];                   // first sentence of every paragraph (RSVP dialogue tracking)
   const noteTargets = new Set();      // 'path#id' of every footnote marker seen so far (notes come after their refs)
   const fileStart = {}, anchorAt = {};
   const gaps = [];                    // scene-break candidates (#42): { at, para, file, strong }
@@ -105,6 +106,7 @@ export async function parseEpub(buffer) {
         let j = 0; while (j + 1 < parts.length && starts[j + 1] <= o) j++;
         (notes[base + j] ||= []).push({ ...m, pos: Math.max(0, Math.min(o - starts[j], parts[j].length)) });
       });
+      paras.push(base);
       sentences.push(...parts);
       paraCount++;
     };
@@ -184,7 +186,7 @@ export async function parseEpub(buffer) {
   if (!chapters.length) chapters.push({ title: meta.title, start: 0, depth: 0 });
 
   const breaks = sceneBreaks(gaps, fileParas, sentences, new Set([...headings, ...chapters.map(c => c.start)]));
-  return { meta, sentences, headings, chapters, images, notes, footnotes, breaks, parserVersion: PARSER_VERSION };
+  return { meta, sentences, headings, chapters, images, notes, footnotes, breaks, paras, parserVersion: PARSER_VERSION };
 }
 
 // ---- scene breaks (#42) ----

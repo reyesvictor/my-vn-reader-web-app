@@ -11,7 +11,9 @@ Live: https://reyesvictor.github.io/my-vn-reader-web-app/
 v1: library (import EPUBs, progress kept even after removing a book), sentence-by-sentence reader with typewriter,
 auto mode, pause, bionic, RSVP, sounds + volume, wake lock, chapters from the real table of contents with chapter
 progress, per-book settings, themes (Cyber, Dark, Light, Snow, Amber, Detective, VHS, Horror, Arcade), night dim, minimal display. Then: notes, word
-lookup, images, footnotes, reading stats, chapter read/unread marks, scene-change marks (* * *). The reader always opens paused (tap the middle).
+lookup, images, footnotes, reading stats, chapter read/unread marks, scene-change marks (* * *). RSVP keeps the fixation
+letter on the middle of the screen, flows sentence to sentence, speeds up gently after each resume, marks dialogue and
+rests the eyes every few minutes (Settings → RSVP & bionic). The reader always opens paused (tap the middle).
 `spike/` is the feasibility test page that validated the web approach on the phone (Firefox).
 
 ## Layout
