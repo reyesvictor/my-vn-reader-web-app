@@ -91,13 +91,13 @@ function build(text, heading) {
   const marks = (book.parsed.notes?.[R.idx] || []).map(m => ({ ...m, cp: [...text.slice(0, m.pos ?? text.length)].length }));
   const addMarks = () => { while (marks.length && marks[0].cp <= R.chars.length) frag.appendChild(footMark(marks.shift())); };
   for (const part of text.split(/(\s+)/)) {
-    const boldN = S.bionic && !heading && /\S/.test(part) ? Math.ceil(part.length / 2) : 0;
+    const { bold, orp } = S.bionic && !heading ? bionicSplit(part) : { bold: 0, orp: -1 };
     let i = 0;
     for (const ch of part) {
       addMarks();
-      const el = document.createElement(i++ < boldN ? 'b' : 'span');
-      el.textContent = ch; el.className = 'h';
-      frag.appendChild(el); R.chars.push(el);
+      const el = document.createElement(i < bold || i === orp ? 'b' : 'span');
+      el.textContent = ch; el.className = i === orp ? 'h orp' : 'h';
+      frag.appendChild(el); R.chars.push(el); i++;
     }
   }
   marks.forEach(m => { m.cp = R.chars.length; }); addMarks();
@@ -108,7 +108,7 @@ function tick() {
   if (R.paused || R.phase !== 'typing') return;
   if (R.shown >= R.chars.length) return finishTyping();
   const el = R.chars[R.shown++];
-  el.className = '';
+  el.classList.remove('h');
   for (const f of R.fn) if (f.cp <= R.shown) f.el.classList.remove('h');
   if (/\S/.test(el.textContent) && ++R.nonSpace % S.blipEvery === 0) audio.blip(S.sound);
   if (R.shown % 10 === 0) followCursor(el);
@@ -146,6 +146,16 @@ function orpIndex(tok) {
   let p = s + (n <= 1 ? 0 : Math.floor((n - 1) / 2.5) + (n > 5 ? 1 : 0));
   while (p < s + n - 1 && !/[\p{L}\p{N}]/u.test(tok[p])) p++;        // c’est, dit-il: never on ’ or -
   return p;
+}
+// Bionic on a whole sentence: the bold is counted on the word, not its punctuation (vraiment ?, l’homme, « Oui).
+// With RSVP on it matches the word-by-word frames: bold up to the red fixation letter, so pausing, prev / next or
+// the end of a manual sentence keep the red letters. Returns code-point counts; orp -1 = no red letter.
+function bionicSplit(part) {
+  const s = part.search(/[\p{L}\p{N}]/u);
+  if (s < 0) return { bold: 0, orp: -1 };
+  if (S.rsvp) { const p = [...part.slice(0, orpIndex(part))].length; return { bold: p, orp: p }; }
+  const core = part.slice(s).match(/^[\p{L}\p{N}\p{M}'’-]*[\p{L}\p{N}\p{M}]/u)?.[0] || part[s];
+  return { bold: [...part.slice(0, s)].length + Math.ceil([...core].length / 2), orp: -1 };
 }
 
 // Dialogue (#46): a paragraph opening with a dash is dialogue; so is anything between « » / “ ” (which can span
@@ -216,7 +226,7 @@ function finishTyping() {
   const rsvp = textEl.classList.contains('rsvp');
   // RSVP in auto mode flows into the next sentence on its last word (#44); manual RSVP still shows the sentence.
   if (rsvp && !S.auto) { textEl.className = ''; build(sentences()[R.idx], false); }
-  R.chars.forEach(c => { c.className = ''; });
+  R.chars.forEach(c => c.classList.remove('h'));
   R.fn.forEach(f => f.el.classList.remove('h'));
   R.shown = R.chars.length;
   R.phase = 'holding';
