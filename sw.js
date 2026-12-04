@@ -1,6 +1,6 @@
 // Offline cache for the app shell. Cache first: the app boots with no network (or a hanging one).
 // Every deploy bumps CACHE, so the browser installs the new shell in the background; it shows on the next launch.
-const CACHE = 'vn-reader-v12';
+const CACHE = 'vn-reader-v13';
 const SHELL = ['./', 'index.html', 'css/app.css', 'manifest.webmanifest', 'js/main.js', 'js/settings.js', 'js/dim.js', 'js/stats.js', 'js/audio.js', 'js/wake.js',
   'js/core/zip.js', 'js/core/splitter.js', 'js/core/epub.js', 'js/core/assets.js', 'js/store/db.js', 'js/store/library.js', 'js/ui/reader.js',
   'sfx/blip_high.ogg', 'icons/icon-192.png', 'icons/icon-512.png', 'fonts/CourierPrime-Regular.ttf', 'fonts/CourierPrime-Bold.ttf',

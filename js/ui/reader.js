@@ -110,7 +110,8 @@ function tick() {
   const el = R.chars[R.shown++];
   el.classList.remove('h');
   for (const f of R.fn) if (f.cp <= R.shown) f.el.classList.remove('h');
-  if (/\S/.test(el.textContent) && ++R.nonSpace % S.blipEvery === 0) audio.blip(S.sound);
+  if (/\S/.test(el.textContent) && ++R.nonSpace % S.blipEvery === 0
+    && (R.chars.length - R.shown) / S.cps >= audio.latency()) audio.blip(S.sound);   // heard after the text ends: skip
   if (R.shown % 10 === 0) followCursor(el);
   R.timer = setTimeout(tick, 1000 / S.cps);
 }
@@ -222,7 +223,7 @@ function chapterPauseAt(i) {
 }
 
 function finishTyping() {
-  clear();
+  clear(); audio.stop();
   const rsvp = textEl.classList.contains('rsvp');
   // RSVP in auto mode flows into the next sentence on its last word (#44); manual RSVP still shows the sentence.
   if (rsvp && !S.auto) { textEl.className = ''; build(sentences()[R.idx], false); }
