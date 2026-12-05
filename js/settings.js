@@ -15,7 +15,7 @@ export const DEFAULTS = {
   rsvpVary: 25,          // then drifts ±this many wpm (slow waves), easier on the eyes
   rsvpEndPause: 300,     // ms on the last word of a sentence (the whole sentence is no longer shown)
   rsvpDialoguePause: 300, // extra ms when that sentence is dialogue
-  rsvpDialogue: 'italic', // how RSVP shows dialogue words: italic / grey / none
+  rsvpDialogue: 'border', // how RSVP shows dialogue words: border / grey / none (italic = the book's italic, #55)
   rsvpChapterPause: 2500, // ms on a chapter title (or the last word before a chapter without one)
   eyeRest: 5,            // RSVP: rest the eyes every N minutes of reading (0 = off)…
   eyeRestFor: 20,        // …for this many seconds, with a countdown
@@ -40,4 +40,12 @@ export const FONTS = {
   'Serif': "Georgia, 'Noto Serif', serif",
   'Sans': "system-ui, 'Roboto', sans-serif",
 };
+// Second font for the book's italic / bold (#55): never the reading font, so it can't pass for dialogue. The reader
+// scales it to the reading font's x-height (font-size-adjust): VT323 (VHS) is far smaller than the others.
+export const ALT_FONT = font => FONTS[font === 'Courier Prime' || font === 'Sans' ? 'Serif' : 'Courier Prime'];
+// Settings values that no longer exist → their replacement.
+export function migrateSettings(s) {
+  if (s.rsvpDialogue === 'italic') s.rsvpDialogue = 'border';     // #55
+  return s;
+}
 export const SOUNDS = { blip: 'Blip', soft: 'Soft click', square: 'Retro square', typewriter: 'Typewriter', off: 'Off' };

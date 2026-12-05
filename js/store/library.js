@@ -1,7 +1,7 @@
 // Library operations: import, open (with parse cache), delete (keeps per-book state).
 import * as db from './db.js';
 import { parseEpub, PARSER_VERSION } from '../core/epub.js';
-import { DEFAULTS } from '../settings.js';
+import { DEFAULTS, migrateSettings } from '../settings.js';
 import { initStats } from '../stats.js';
 
 export async function importFile(file) {
@@ -38,7 +38,7 @@ export async function openBook(id) {
       await db.put('state', id, { ...state, updatedAt: Date.now() });
     }
   }
-  state.settings = { ...DEFAULTS, ...state.settings };
+  state.settings = migrateSettings({ ...DEFAULTS, ...state.settings });
   const meta = await db.get('meta', id);
   initStats(state, meta);                       // books from before #40: "started before tracking" if in progress
   await db.put('meta', id, { ...meta, openedAt: Date.now(), total: parsed.sentences.length });
@@ -56,7 +56,7 @@ export async function listBooks() {
   return { books: books.sort((a, b) => (b.openedAt || b.addedAt) - (a.openedAt || a.addedAt)), savedStates: states.length };
 }
 
-export async function defaultSettings() { return { ...DEFAULTS, ...((await db.get('kv', 'defaults')) || {}) }; }
+export async function defaultSettings() { return migrateSettings({ ...DEFAULTS, ...((await db.get('kv', 'defaults')) || {}) }); }
 export const saveDefaults = settings => db.put('kv', 'defaults', settings);
 export const saveState = (id, state) => db.putSoon('state', id, { ...state, updatedAt: Date.now() });
 

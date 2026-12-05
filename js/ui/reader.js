@@ -7,7 +7,7 @@ import { saveState, saveDefaults } from '../store/library.js';
 import { flushAll } from '../store/db.js';
 import { openAssets, closeAssets, assetUrl, assetText } from '../core/assets.js';
 import { findNote } from '../core/epub.js';
-import { FONTS, THEMES, SOUNDS } from '../settings.js';
+import { FONTS, THEMES, SOUNDS, ALT_FONT } from '../settings.js';
 import { dimLevel, setDim } from '../dim.js';
 import { IDLE_CAP, countWords, statRows } from '../stats.js';
 
@@ -62,7 +62,8 @@ function show(i, { instant = false } = {}) {
   const heading = book.parsed.headings.includes(R.idx);
   textEl.className = heading ? 'heading' : '';
   // First sentence of a new scene / point of view (#42): * * * above it, and the box fades in.
-  boxEl.classList.toggle('scene', !!S.sceneBreaks && sceneAt(R.idx));
+  const scene = !!S.sceneBreaks && sceneAt(R.idx);
+  boxEl.classList.toggle('scene', scene);
   showPics(R.idx);
   boxEl.scrollTop = 0;
   updateHud();
@@ -71,7 +72,9 @@ function show(i, { instant = false } = {}) {
   R.fresh = false;
   if (S.rsvp && !heading && !instant) {
     textEl.classList.add('rsvp');
-    R.words = rsvpTokens(text); R.wi = 0; R.phase = 'typing'; R.quote = quoteDepthAt(R.idx);
+    ({ words: R.words, pos: R.wpos } = rsvpTokens(text)); R.wi = 0; R.phase = 'typing'; R.quote = quoteDepthAt(R.idx);
+    // A scene change gets its own frame (* * * alone, #56) before the first word, instead of a mark over that word.
+    if (scene) { boxEl.classList.remove('scene'); R.words.unshift(SCENE); R.wpos.unshift(null); }
     if (!R.paused) { if (eyeRestDue()) startRest(); else rsvpTick(); }
     return;
   }
@@ -90,6 +93,9 @@ function build(text, heading) {
   // Footnote markers (#30): `pos` is a UTF-16 offset in the sentence; chars are code points.
   const marks = (book.parsed.notes?.[R.idx] || []).map(m => ({ ...m, cp: [...text.slice(0, m.pos ?? text.length)].length }));
   const addMarks = () => { while (marks.length && marks[0].cp <= R.chars.length) frag.appendChild(footMark(marks.shift())); };
+  // The book's italic / bold (#55): ranges are UTF-16 offsets, chars are code points.
+  const cp = o => [...text.slice(0, o)].length;
+  const emph = (book.parsed.styles?.[R.idx] || []).map(([a, b, k]) => [cp(a), cp(b), EMPH_CLASS[k]]);
   for (const part of text.split(/(\s+)/)) {
     const { bold, orp } = S.bionic && !heading ? bionicSplit(part) : { bold: 0, orp: -1 };
     let i = 0;
@@ -97,6 +103,7 @@ function build(text, heading) {
       addMarks();
       const el = document.createElement(i < bold || i === orp ? 'b' : 'span');
       el.textContent = ch; el.className = i === orp ? 'h orp' : 'h';
+      for (const [a, b, c] of emph) if (R.chars.length >= a && R.chars.length < b) el.classList.add(c);
       frag.appendChild(el); R.chars.push(el); i++;
     }
   }
@@ -125,19 +132,26 @@ function followCursor(el) {        // long sentences: keep the line being typed 
 // Tokens: punctuation standing alone (French spacing: « mot », vraiment ?, — Oui) sticks to its word, so
 // « Bonjour » is one frame and a longer quote opens on « Je and closes on viens » (#50).
 const OPENERS = /^[«“‘„"'(\[¿¡—–-]+$/;
+// `pos` = [from, to) of each token in the sentence (UTF-16), to style the book's italic / bold words (#55).
 function rsvpTokens(text) {
-  const raw = text.split(/\s+/).filter(Boolean), out = [];
-  let carry = '';
-  raw.forEach((t, i) => {
+  const raw = [...text.matchAll(/\S+/g)], out = [], pos = [];
+  let carry = '', from = -1;
+  raw.forEach((m, i) => {
+    const t = m[0], end = m.index + t.length;
     if (!/[\p{L}\p{N}]/u.test(t)) {
-      if (OPENERS.test(t) && i < raw.length - 1) { carry += t + ' '; return; }
-      if (out.length) { out[out.length - 1] += ' ' + t; return; }
-      carry += t + ' '; return;
+      if (OPENERS.test(t) && i < raw.length - 1) { carry += t + ' '; if (from < 0) from = m.index; return; }
+      if (out.length) { out[out.length - 1] += ' ' + t; pos[pos.length - 1][1] = end; return; }
+      carry += t + ' '; if (from < 0) from = m.index; return;
     }
-    out.push(carry + t); carry = '';
+    out.push(carry + t); pos.push([from < 0 ? m.index : from, end]); carry = ''; from = -1;
   });
-  if (carry.trim()) out.push(carry.trim());
-  return out;
+  if (carry.trim()) { out.push(carry.trim()); pos.push([from, text.length]); }
+  return { words: out, pos };
+}
+const SCENE = '\u0000scene';                  // RSVP frame showing * * * alone (#56)
+const EMPH_CLASS = { i: 'ital', b: 'bld' };
+function emphAt(i, [a, b]) {                   // classes of the book's italic / bold runs over [a, b) of sentence i
+  return [...new Set((book.parsed.styles?.[i] || []).filter(([x, y]) => x < b && y > a).map(([, , k]) => EMPH_CLASS[k]))];
 }
 // The letter the eye fixes (optimal recognition point), counted on the word itself, not its punctuation.
 function orpIndex(tok) {
@@ -188,7 +202,7 @@ function rsvpWpm() {
 
 // The fixation letter sits on the exact middle of the screen for every word (#45): left part right-aligned,
 // fixation letter, right part left-aligned. Bionic: everything up to the fixation letter is bold.
-function renderWord(tok, dialogue) {
+function renderWord(tok, dialogue, emph = []) {
   const p = orpIndex(tok), chars = [...tok.slice(0, p)], rest = tok.slice(p), o = [...rest][0] || '';
   const right = rest.slice(o.length);
   const l = document.createElement(S.bionic ? 'b' : 'span'); l.className = 'rl'; l.textContent = chars.join('');
@@ -197,17 +211,27 @@ function renderWord(tok, dialogue) {
   textEl.textContent = '';
   textEl.append(l, m, r);
   textEl.style.setProperty('--rsvp-n', 2 * Math.max(chars.length, [...right].length) + 1);
-  textEl.classList.toggle('dlg-italic', dialogue && S.rsvpDialogue === 'italic');
+  // Dialogue (#46) is a border, no longer italic: italic now means the book's own italic (#55).
+  textEl.classList.toggle('dlg-border', dialogue && S.rsvpDialogue === 'border');
   textEl.classList.toggle('dlg-grey', dialogue && S.rsvpDialogue === 'grey');
+  textEl.classList.remove('scene-card');
+  for (const c of Object.values(EMPH_CLASS)) textEl.classList.toggle(c, emph.includes(c));
+}
+function renderScene() {
+  textEl.textContent = '*\u00a0\u00a0*\u00a0\u00a0*';
+  textEl.classList.remove('dlg-border', 'dlg-grey', ...Object.values(EMPH_CLASS));
+  textEl.classList.add('scene-card');
+  textEl.style.setProperty('--rsvp-n', 7);
 }
 
 function rsvpTick() {
   if (R.paused || R.phase !== 'typing') return;
   if (R.wi >= R.words.length) return finishTyping();
   const w = R.words[R.wi++], q = R.quote;
+  if (w === SCENE) { renderScene(); R.timer = setTimeout(rsvpTick, SCENE_BEAT); return; }
   const opens = /[«“]/.test(w);
   q.depth = Math.max(0, q.depth + QUOTE_DELTA(w));
-  renderWord(w, q.dash || q.depth > 0 || opens || /[»”]/.test(w));
+  renderWord(w, q.dash || q.depth > 0 || opens || /[»”]/.test(w), emphAt(R.idx, R.wpos[R.wi - 1]));
   audio.blip(S.sound);
   const last = R.wi >= R.words.length;        // its pause comes from rsvpEndPause (finishTyping)
   const pause = last ? 1 : /[.!?…:;][»”"')\]]*$/.test(w) ? 2 : /,[»”"')\]]*$/.test(w) ? 1.5 : 1;
@@ -215,6 +239,7 @@ function rsvpTick() {
 }
 
 // Chapter change (#51): one pause per chapter: on its title, or on the last word before it when it has none.
+const SCENE_BEAT = 1500;
 function chapterPauseAt(i) {
   if (!S.rsvp) return 0;
   const starts = i2 => book.parsed.chapters.some(c => c.start === i2);
@@ -231,7 +256,7 @@ function finishTyping() {
   R.fn.forEach(f => f.el.classList.remove('h'));
   R.shown = R.chars.length;
   R.phase = 'holding';
-  const extra = (picsAt.has(R.idx) ? 2500 : 0) + (S.sceneBreaks && sceneAt(R.idx + 1) ? 1500 : 0)   // a beat before the scene changes (#42)
+  const extra = (picsAt.has(R.idx) ? 2500 : 0) + (S.sceneBreaks && !S.rsvp && sceneAt(R.idx + 1) ? SCENE_BEAT : 0)   // a beat before the scene changes (#42); RSVP: the * * * frame (#56)
     + chapterPauseAt(R.idx);
   R.holdLeft = extra + (rsvp ? S.rsvpEndPause + (isDialogue(R.idx) ? S.rsvpDialoguePause : 0)
     : S.rsvp ? (chapterPauseAt(R.idx) ? 0 : S.autoBase) : S.autoBase + sentences()[R.idx].length * S.autoPerChar);
@@ -322,10 +347,17 @@ $('#stage').addEventListener('click', e => {
   const x = e.clientX / window.innerWidth;
   if (S.rsvp && x > 0.7) rsvpStep(1);
   else if (S.rsvp && x < 0.3) rsvpStep(-1);
-  else if (x > 0.7) { if (R.phase === 'typing') finishTyping(); else { setPaused(false); next(); } }
-  else if (x < 0.3) { setPaused(false); show(R.idx - 1, { instant: true }); }
+  else if (x > 0.7) { if (R.phase === 'typing') finishTyping(); else if (R.paused) pausedStep(1); else next(); }
+  else if (x < 0.3) { endRest(); show(R.idx - 1, { instant: true }); }
   else setPaused(!R.paused);
 });
+// Paused + prev / next (#58): turn the page but stay paused; the sentence is shown whole and auto / typing waits
+// for a tap on the middle.
+function pausedStep(d) {
+  endRest();
+  if (d > 0 && R.idx < sentences().length - 1) { audio.next(S.sound); countRead(R.idx); }
+  show(R.idx + d, { instant: true });
+}
 // RSVP prev / next (#44 #49): pause and show the sentence whole. Back first shows the current sentence whole when
 // it was only seen word by word; resuming then plays it from its first word.
 function rsvpStep(d) {
@@ -454,7 +486,7 @@ const SCHEMA = [
   ['rsvpVary', 'Speed variation', 'step', { step: 5, min: 0, max: 100, fmt: v => v ? '±' + v + ' wpm' : 'off' }],
   ['rsvpEndPause', 'Pause at sentence end', 'step', { step: 50, min: 0, max: 3000, fmt: v => (v / 1000).toFixed(2) + ' s' }],
   ['rsvpDialoguePause', 'Extra after dialogue', 'step', { step: 50, min: 0, max: 3000, fmt: v => '+' + (v / 1000).toFixed(2) + ' s' }],
-  ['rsvpDialogue', 'Dialogue style', 'select', ['italic', 'grey', 'none']],
+  ['rsvpDialogue', 'Dialogue style', 'select', ['border', 'grey', 'none']],
   ['rsvpChapterPause', 'Pause at chapter change', 'step', { step: 250, min: 0, max: 10000, fmt: v => (v / 1000).toFixed(2) + ' s' }],
   ['eyeRest', 'Eye rest every', 'step', { step: 1, min: 0, max: 60, fmt: v => v ? v + ' min' : 'off' }],
   ['eyeRestFor', 'Eye rest length', 'step', { step: 5, min: 5, max: 120, fmt: v => v + ' s' }],
@@ -539,9 +571,23 @@ function set(key, value) {
   persist();
 }
 
+// x-height / size of a reading font, so the second font (italic / bold, #55) gets the same visual size.
+const aspects = {};
+async function readAspect(font) {
+  if (font in aspects) return aspects[font];
+  const fam = FONTS[font] || FONTS['Courier Prime'];
+  try { await document.fonts.load('100px ' + fam, 'x'); } catch { /* measure the fallback */ }
+  const c = document.createElement('canvas').getContext('2d');
+  c.font = '100px ' + fam;
+  const a = c.measureText('x').actualBoundingBoxAscent / 100;
+  return (aspects[font] = a > 0.2 && a < 0.9 ? +a.toFixed(3) : 0);
+}
 function applySettings() {
   const st = document.documentElement.style;
   st.setProperty('--read-font', FONTS[S.font] || FONTS['Courier Prime']);
+  st.setProperty('--alt-font', ALT_FONT(S.font));
+  const f = S.font;
+  readAspect(f).then(a => { if (S?.font === f) st.setProperty('--read-aspect', a || 'none'); });
   st.setProperty('--read-size', S.fontSize + 'px');
   st.setProperty('--read-lh', S.lineHeight);
   st.setProperty('--read-align', S.align);

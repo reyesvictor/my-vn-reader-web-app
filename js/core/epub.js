@@ -1,10 +1,10 @@
-// EPUB → { meta, sentences, headings, chapters, images, notes, footnotes, breaks, paras } — browser only (DOMParser).
+// EPUB → { meta, sentences, headings, chapters, images, notes, footnotes, breaks, paras, styles } — browser only (DOMParser).
 // Reads files in SPINE order (#9) and builds chapters from the real table of contents (nav.xhtml or toc.ncx),
 // including chapters that start at an #anchor in the middle of a file.
 import { unzip } from './zip.js';
 import { splitParagraph, normalizeSpace, SPLITTER_VERSION } from './splitter.js';
 
-export const PARSER_VERSION = 104 + SPLITTER_VERSION;   // bump to force re-parsing cached books
+export const PARSER_VERSION = 105 + SPLITTER_VERSION;   // bump to force re-parsing cached books
 
 const BLOCK = new Set(['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'blockquote', 'section', 'article',
   'header', 'footer', 'aside', 'dt', 'dd', 'pre', 'table', 'tr', 'td', 'th', 'figure', 'figcaption', 'ul', 'ol',
@@ -12,6 +12,18 @@ const BLOCK = new Set(['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'bl
 const SKIP = new Set(['script', 'style', 'head', 'title', 'svg:title', 'noscript']);
 const HEADING = /^h[1-6]$/;
 const MARK = '\uE000';                         // placeholder for a footnote marker while a paragraph is collected
+// Italic / bold runs (#55): placeholders open and close them while a paragraph is collected; flush() turns them
+// into per-sentence ranges. A run can span paragraphs (<i><p>…</p><p>…</p></i>, a whole letter in italic).
+const EMPH = { i: 'i', em: 'i', cite: 'i', dfn: 'i', var: 'i', b: 'b', strong: 'b' };
+const EMPH_ON = { i: '\uE001', b: '\uE003' }, EMPH_OFF = { i: '\uE002', b: '\uE004' };
+const EMPH_OF = { '\uE001': ['i', 1], '\uE002': ['i', -1], '\uE003': ['b', 1], '\uE004': ['b', -1] };
+function emphOf(el, tag) {
+  if (EMPH[tag]) return EMPH[tag];
+  const st = el.getAttribute('style') || '';
+  if (/font-style\s*:\s*(italic|oblique)/i.test(st)) return 'i';
+  if (/font-weight\s*:\s*(bold|[6-9]00)/i.test(st)) return 'b';
+  return null;
+}
 const LABEL = /^[[(]?\d{1,3}[\])]?$/;
 const ORNAMENT = /^[\s*#~§⁂•·◆◇❖✦✧＊_=-]+$/;  // "* * *", "***", "§", "⁂", "#", "~~~" alone on a line = scene break
 const blankText = s => !s.replace(/[\s\u00a0\u200b\u2007\u202f\ufeff]/g, '');
@@ -62,6 +74,8 @@ export async function parseEpub(buffer) {
   // ---- text ----
   const sentences = [], headings = [], images = [], notes = {}, footnotes = {};
   const paras = [];                   // first sentence of every paragraph (RSVP dialogue tracking)
+  const styles = {};                  // sentence → [[from, to, 'i' | 'b'], …] (UTF-16 offsets in the sentence, #55)
+  const depth = { i: 0, b: 0 };       // open italic / bold runs, carried from one paragraph to the next
   const noteTargets = new Set();      // 'path#id' of every footnote marker seen so far (notes come after their refs)
   const fileStart = {}, anchorAt = {};
   const gaps = [];                    // scene-break candidates (#42): { at, para, file, strong }
@@ -81,13 +95,21 @@ export async function parseEpub(buffer) {
     let marks = [];                   // footnote markers of the paragraph being collected, in order of MARK
     const flush = (tag) => {
       // Take the MARKs out and remember where they were (offset in the clean text) → marker position (#30).
-      const offs = [];
+      // Same for the italic / bold placeholders → runs in the paragraph text (#55).
+      const offs = [], runs = [], open = { i: depth.i > 0 ? 0 : -1, b: depth.b > 0 ? 0 : -1 };
       let text = '';
       for (const ch of normalizeSpace(buf)) {
         if (ch === MARK) offs.push(text.length);
+        else if (EMPH_OF[ch]) {
+          const [k, d] = EMPH_OF[ch], was = depth[k] > 0;
+          depth[k] = Math.max(0, depth[k] + d);
+          if (!was && depth[k] > 0) open[k] = text.length;
+          else if (was && !depth[k]) { runs.push([open[k], text.length, k]); open[k] = -1; }
+        }
         else if (!(ch === ' ' && (!text || text.endsWith(' ')))) text += ch;
       }
       text = text.trimEnd();
+      for (const k of ['i', 'b']) if (open[k] >= 0) runs.push([open[k], text.length, k]);
       const ms = marks;
       buf = ''; marks = [];
       if (!text) {                    // a marker alone in its block: attach it to the previous sentence
@@ -101,6 +123,14 @@ export async function parseEpub(buffer) {
       if (parts.length === 1 && tag && HEADING.test(tag)) headings.push(base);
       let cursor = 0;
       const starts = parts.map(p => { const i = text.indexOf(p, cursor); const st = i < 0 ? cursor : i; cursor = st + p.length; return st; });
+      if (!(tag && HEADING.test(tag))) parts.forEach((p, j) => {
+        const rs = [];
+        for (const [a, b, k] of runs) {
+          const s0 = Math.max(a, starts[j]) - starts[j], e0 = Math.min(b, starts[j] + p.length) - starts[j];
+          if (e0 > s0 && /\S/.test(p.slice(s0, e0))) rs.push([s0, e0, k]);
+        }
+        if (rs.length) styles[base + j] = rs;
+      });
       ms.forEach((m, k) => {
         const o = Math.min(offs[k] ?? text.length, text.length);
         let j = 0; while (j + 1 < parts.length && starts[j + 1] <= o) j++;
@@ -146,8 +176,9 @@ export async function parseEpub(buffer) {
           if (blankText(txt)) { gap(false); continue; }
           if (txt.length <= 20 && ORNAMENT.test(txt) && /[^\s_=-]/.test(txt)) { gap(true); continue; }
         }
-        if (BLOCK.has(tag)) { flush(); walk(child); flush(tag); }
-        else walk(child);
+        const em = emphOf(child, tag);
+        if (BLOCK.has(tag)) { flush(); if (em) buf += EMPH_ON[em]; walk(child); if (em) buf += EMPH_OFF[em]; flush(tag); }
+        else { if (em) buf += EMPH_ON[em]; walk(child); if (em) buf += EMPH_OFF[em]; }
       }
     };
     walk(body);
@@ -186,7 +217,7 @@ export async function parseEpub(buffer) {
   if (!chapters.length) chapters.push({ title: meta.title, start: 0, depth: 0 });
 
   const breaks = sceneBreaks(gaps, fileParas, sentences, new Set([...headings, ...chapters.map(c => c.start)]));
-  return { meta, sentences, headings, chapters, images, notes, footnotes, breaks, paras, parserVersion: PARSER_VERSION };
+  return { meta, sentences, headings, chapters, images, notes, footnotes, breaks, paras, styles, parserVersion: PARSER_VERSION };
 }
 
 // ---- scene breaks (#42) ----
