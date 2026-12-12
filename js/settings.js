@@ -1,6 +1,6 @@
 // Reader settings. Every book stores its own copy (#28); new books start from the saved defaults.
 export const DEFAULTS = {
-  theme: 'Cyber',
+  theme: 'VHS',           // owner's pick (#17); saved defaults still win
   font: 'Courier Prime',
   fontSize: 24,
   lineHeight: 1.5,
