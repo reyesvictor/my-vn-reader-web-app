@@ -12,7 +12,10 @@ Personal project of a single user (the owner), who reads mostly French EPUBs on 
 
 ## Rules
 - No build step, no npm dependencies. Plain ES modules. `package.json` only exists for `npm test`.
-- Run `npm test` (splitter) after touching `js/core/splitter.js`. After touching the parser, check the 3 books in
+- Keep everything Safari 12.1 compatible (the owner's iPad Air is stuck on iOS 12, where every browser is WebKit 12):
+  ES2019 syntax, no `?.` / `??` / `||=`, no Blob.arrayBuffer, touch fallback for pointer events, no CSS `inset`,
+  flex `gap` needs a `.no-flexgap` margin rule. `npm test` runs `tests/ios12.test.js`, which flags these.
+- Run `npm test` (splitter, inflate, iOS 12 check) after touching JS. After touching the parser, check the 3 books in
   the browser (sentence/chapter counts in NOTEBOOK.md "Web v1 built") — import with a DataTransfer on the file input.
 - Preview: from the private repo, the `web-app` launch config serves this folder on http://localhost:8765.
 - Bump `PARSER_VERSION` (js/core/epub.js) when parsing output changes. Cached books then get re-parsed.

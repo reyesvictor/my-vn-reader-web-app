@@ -5,14 +5,14 @@ import { DEFAULTS, migrateSettings } from '../settings.js';
 import { initStats } from '../stats.js';
 
 export async function importFile(file) {
-  const buffer = await file.arrayBuffer();
+  const buffer = await new Response(file).arrayBuffer();   // ios12-ok: Response (Safari 12 has no Blob.arrayBuffer)
   const id = await db.bookId(buffer);
   const parsed = await parseEpub(buffer);
   await db.put('files', id, new Blob([buffer], { type: 'application/epub+zip' }));
   await db.put('parsed', id, parsed);
   const old = await db.get('meta', id);
   const meta = { id, title: parsed.meta.title, author: parsed.meta.author, total: parsed.sentences.length,
-    addedAt: old?.addedAt || Date.now(), openedAt: old?.openedAt || 0 };
+    addedAt: (old && old.addedAt) || Date.now(), openedAt: (old && old.openedAt) || 0 };
   await db.put('meta', id, meta);
   const state = await db.get('state', id);
   if (!state) {
@@ -20,7 +20,7 @@ export async function importFile(file) {
     initStats(fresh, meta);
     await db.put('state', id, fresh);
   }
-  navigator.storage?.persist?.();
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist();
   return { id, restored: !!state };
 }
 
@@ -31,9 +31,9 @@ export async function openBook(id) {
     const blob = await db.get('files', id);
     if (!blob) throw new Error('Book file missing — import it again.');
     const old = parsed;
-    parsed = await parseEpub(await blob.arrayBuffer());
+    parsed = await parseEpub(await new Response(blob).arrayBuffer());   // ios12-ok: Response
     await db.put('parsed', id, parsed);
-    if (old?.sentences && state.index) {          // new parser = shifted indexes: keep the reader on the same sentence
+    if (old && old.sentences && state.index) {          // new parser = shifted indexes: keep the reader on the same sentence
       state.index = remapIndex(old.sentences, parsed.sentences, state.index);
       await db.put('state', id, { ...state, updatedAt: Date.now() });
     }
@@ -52,7 +52,7 @@ export async function removeBook(id) {          // state (progress, settings, no
 
 export async function listBooks() {
   const [metas, states] = await Promise.all([db.all('meta'), db.all('state')]);
-  const books = await Promise.all(metas.map(async m => ({ ...m, index: (await db.get('state', m.id))?.index || 0 })));
+  const books = await Promise.all(metas.map(async m => ({ ...m, index: ((await db.get('state', m.id)) || {}).index || 0 })));
   return { books: books.sort((a, b) => (b.openedAt || b.addedAt) - (a.openedAt || a.addedAt)), savedStates: states.length };
 }
 

@@ -38,8 +38,12 @@ export function closeReader() {
 // track() runs after every state change and input: it adds the time since its last call if the reader was
 // active then (visible, not paused), at most IDLE_CAP (no input for minutes in manual mode = not reading).
 const ST = { on: false, last: 0 };
+// Pointer events, or touch events where there are none (Safari 12: every browser on iOS 12, the owner's iPad Air).
+const PTR = window.PointerEvent ? { down: 'pointerdown', move: 'pointermove', up: ['pointerup', 'pointercancel', 'pointerleave'] }   // ios12-ok: feature check
+  : { down: 'touchstart', move: 'touchmove', up: ['touchend', 'touchcancel'] };
+const pt = e => (e.touches ? e.touches[0] || e.changedTouches[0] : e);   // the finger or the pointer
 function track() {
-  const st = book?.state.stats, now = Date.now();
+  const st = book && book.state.stats, now = Date.now();
   if (st && ST.on) st.activeMs += Math.min(now - ST.last, IDLE_CAP);
   ST.on = !!st && !R.paused && document.visibilityState === 'visible'; ST.last = now;
 }
@@ -52,7 +56,7 @@ function countRead(i) {             // sentence i was read and the reader moves 
 
 // ---------------------------------------------------------------- engine
 const sentences = () => book.parsed.sentences;
-const sceneAt = i => !!book.parsed.breaks?.includes(i);
+const sceneAt = i => !!(book.parsed.breaks && book.parsed.breaks.includes(i));
 function clear() { clearTimeout(R.timer); R.timer = null; }
 
 function show(i, { instant = false } = {}) {
@@ -91,11 +95,11 @@ function build(text, heading) {
   R.chars = []; R.fn = []; R.shown = 0; R.nonSpace = 0;
   const frag = document.createDocumentFragment();
   // Footnote markers (#30): `pos` is a UTF-16 offset in the sentence; chars are code points.
-  const marks = (book.parsed.notes?.[R.idx] || []).map(m => ({ ...m, cp: [...text.slice(0, m.pos ?? text.length)].length }));
+  const marks = ((book.parsed.notes || {})[R.idx] || []).map(m => ({ ...m, cp: [...text.slice(0, m.pos != null ? m.pos : text.length)].length }));
   const addMarks = () => { while (marks.length && marks[0].cp <= R.chars.length) frag.appendChild(footMark(marks.shift())); };
   // The book's italic / bold (#55): ranges are UTF-16 offsets, chars are code points.
   const cp = o => [...text.slice(0, o)].length;
-  const emph = (book.parsed.styles?.[R.idx] || []).map(([a, b, k]) => [cp(a), cp(b), EMPH_CLASS[k]]);
+  const emph = ((book.parsed.styles || {})[R.idx] || []).map(([a, b, k]) => [cp(a), cp(b), EMPH_CLASS[k]]);
   for (const part of text.split(/(\s+)/)) {
     const { bold, orp } = S.bionic && !heading ? bionicSplit(part) : { bold: 0, orp: -1 };
     let i = 0;
@@ -134,7 +138,8 @@ function followCursor(el) {        // long sentences: keep the line being typed 
 const OPENERS = /^[«“‘„"'(\[¿¡—–-]+$/;
 // `pos` = [from, to) of each token in the sentence (UTF-16), to style the book's italic / bold words (#55).
 function rsvpTokens(text) {
-  const raw = [...text.matchAll(/\S+/g)], out = [], pos = [];
+  const raw = [], out = [], pos = [], re = /\S+/g;
+  for (let m; (m = re.exec(text));) raw.push(m);   // no matchAll in Safari 12
   let carry = '', from = -1;
   raw.forEach((m, i) => {
     const t = m[0], end = m.index + t.length;
@@ -151,12 +156,12 @@ function rsvpTokens(text) {
 const SCENE = '\u0000scene';                  // RSVP frame showing * * * alone (#56)
 const EMPH_CLASS = { i: 'ital', b: 'bld' };
 function emphAt(i, [a, b]) {                   // classes of the book's italic / bold runs over [a, b) of sentence i
-  return [...new Set((book.parsed.styles?.[i] || []).filter(([x, y]) => x < b && y > a).map(([, , k]) => EMPH_CLASS[k]))];
+  return [...new Set(((book.parsed.styles || {})[i] || []).filter(([x, y]) => x < b && y > a).map(([, , k]) => EMPH_CLASS[k]))];
 }
 // The letter the eye fixes (optimal recognition point), counted on the word itself, not its punctuation.
 function orpIndex(tok) {
   const s = tok.search(/[\p{L}\p{N}]/u); if (s < 0) return 0;
-  const core = tok.slice(s).match(/^[\p{L}\p{N}\p{M}'’-]*[\p{L}\p{N}\p{M}]/u)?.[0] || tok[s];
+  const core = (tok.slice(s).match(/^[\p{L}\p{N}\p{M}'’-]*[\p{L}\p{N}\p{M}]/u) || [])[0] || tok[s];
   const n = core.length;
   let p = s + (n <= 1 ? 0 : Math.floor((n - 1) / 2.5) + (n > 5 ? 1 : 0));
   while (p < s + n - 1 && !/[\p{L}\p{N}]/u.test(tok[p])) p++;        // c’est, dit-il: never on ’ or -
@@ -169,16 +174,16 @@ function bionicSplit(part) {
   const s = part.search(/[\p{L}\p{N}]/u);
   if (s < 0) return { bold: 0, orp: -1 };
   if (S.rsvp) { const p = [...part.slice(0, orpIndex(part))].length; return { bold: p, orp: p }; }
-  const core = part.slice(s).match(/^[\p{L}\p{N}\p{M}'’-]*[\p{L}\p{N}\p{M}]/u)?.[0] || part[s];
+  const core = (part.slice(s).match(/^[\p{L}\p{N}\p{M}'’-]*[\p{L}\p{N}\p{M}]/u) || [])[0] || part[s];
   return { bold: [...part.slice(0, s)].length + Math.ceil([...core].length / 2), orp: -1 };
 }
 
 // Dialogue (#46): a paragraph opening with a dash is dialogue; so is anything between « » / “ ” (which can span
 // sentences, so the depth at the start of a sentence is counted from its paragraph's first sentence).
-const QUOTE_DELTA = t => (t.match(/[«“]/g)?.length || 0) - (t.match(/[»”]/g)?.length || 0);
+const QUOTE_DELTA = t => (t.match(/[«“]/g) || []).length - (t.match(/[»”]/g) || []).length;
 const DASH_LINE = /^[—–-]\s/;
 function paraStart(i) {
-  const ps = book.parsed.paras; if (!ps?.length) return i;
+  const ps = book.parsed.paras; if (!ps || !ps.length) return i;
   let lo = 0, hi = ps.length - 1, ans = 0;
   while (lo <= hi) { const m = (lo + hi) >> 1; if (ps[m] <= i) { ans = m; lo = m + 1; } else hi = m - 1; }
   return ps[ans];
@@ -333,7 +338,7 @@ function persist() { if (book) saveState(book.id, { ...book.state, index: R.idx,
 // Long-press selects a word (Android's menu then offers the french / english apps, #4). A selection must never
 // turn the page: neither the long-press itself nor the tap that dismisses the selection afterwards.
 let selAtDown = false;
-$('#stage').addEventListener('pointerdown', () => { selAtDown = !getSelection().isCollapsed; });
+$('#stage').addEventListener(PTR.down, () => { selAtDown = !getSelection().isCollapsed; });
 document.addEventListener('selectionchange', () => {
   const sel = getSelection();
   if (book && !R.paused && !sel.isCollapsed && textEl.contains(sel.anchorNode)) setPaused(true);   // auto mode waits
@@ -392,12 +397,12 @@ function chapterIndex(i) {
   return ans;
 }
 function chapterProgress(ci, i) {
-  const ch = book.parsed.chapters, start = ch[ci].start, end = ch[ci + 1]?.start ?? sentences().length;
+  const ch = book.parsed.chapters, start = ch[ci].start, end = ch[ci + 1] ? ch[ci + 1].start : sentences().length;
   return Math.min(1, (i - start + 1) / Math.max(1, end - start));
 }
 function updateHud() {
   const ci = chapterIndex(R.idx), cp = chapterProgress(ci, R.idx);
-  $('#hudTitle').textContent = book.parsed.chapters[ci]?.title || book.parsed.meta.title;
+  $('#hudTitle').textContent = (book.parsed.chapters[ci] || {}).title || book.parsed.meta.title;
   $('#chBar > div').style.width = (cp * 100).toFixed(1) + '%';
   $('#pct').textContent = `${Math.round(cp * 100)}% · ${Math.round((R.idx + 1) / sentences().length * 100)}%`;
   $('#btnAuto').textContent = S.auto ? '❚❚' : '▶';
@@ -408,13 +413,13 @@ function updateHud() {
 const chapterKey = c => c.title + '\u0001' + sentences().slice(c.start, c.start + 3).join(' ').slice(0, 120);
 function renderChapters() {
   const list = $('#chapterList'), ch = book.parsed.chapters, cur = chapterIndex(R.idx);
-  const marks = book.state.chapterMarks ||= {};
-  const isRead = i => marks[chapterKey(ch[i])] ?? i < cur;
+  const marks = book.state.chapterMarks || (book.state.chapterMarks = {});
+  const isRead = i => { const v = marks[chapterKey(ch[i])]; return v != null ? v : i < cur; };
   list.innerHTML = '';
   ch.forEach((c, i) => {
     const li = document.createElement('li');
     li.style.paddingLeft = (6 + c.depth * 14) + 'px';
-    const len = (ch[i + 1]?.start ?? sentences().length) - c.start;
+    const len = (ch[i + 1] ? ch[i + 1].start : sentences().length) - c.start;
     li.textContent = c.title;
     const small = document.createElement('small');
     const paint = () => {
@@ -434,7 +439,7 @@ function renderChapters() {
     li.onclick = () => { if (press.consumed()) return; closeSheets(); show(c.start, { instant: true }); };
     list.appendChild(li);
   });
-  requestAnimationFrame(() => list.children[cur]?.scrollIntoView({ block: 'center' }));
+  requestAnimationFrame(() => { const c = list.children[cur]; if (c) c.scrollIntoView({ block: 'center' }); });
 }
 
 // Long-press (~500 ms, cancelled by moving/scrolling) or right-click on desktop. The click that ends a long-press
@@ -443,15 +448,15 @@ function longPress(el, onLong) {
   let timer = null, x0 = 0, y0 = 0, fired = false;
   const cancel = () => { clearTimeout(timer); timer = null; el.classList.remove('pressing'); };
   const fire = () => { cancel(); fired = true; onLong(); };
-  el.addEventListener('pointerdown', e => {
+  el.addEventListener(PTR.down, e => {
     fired = false;
     if (e.button > 0) return;                    // right button: contextmenu follows
-    x0 = e.clientX; y0 = e.clientY;
+    x0 = pt(e).clientX; y0 = pt(e).clientY;
     el.classList.add('pressing');
     timer = setTimeout(fire, 500);
   });
-  el.addEventListener('pointermove', e => { if (timer && Math.hypot(e.clientX - x0, e.clientY - y0) > 10) cancel(); });
-  for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(ev, () => { if (timer) cancel(); });
+  el.addEventListener(PTR.move, e => { if (timer && Math.hypot(pt(e).clientX - x0, pt(e).clientY - y0) > 10) cancel(); });
+  for (const ev of PTR.up) el.addEventListener(ev, () => { if (timer) cancel(); });
   el.addEventListener('contextmenu', e => { e.preventDefault(); if (!fired) fire(); });   // desktop right-click / Android long-press
   return { consumed: () => { const f = fired; fired = false; return f; } };
 }
@@ -514,7 +519,7 @@ function renderSettings() {
       ctl.appendChild(b);
     } else if (type === 'select') {
       const sel = document.createElement('select');
-      for (const o of opt) sel.add(new Option(names?.[o] || o, o, false, S[key] === o));
+      for (const o of opt) sel.add(new Option((names && names[o]) || o, o, false, S[key] === o));
       sel.onchange = () => { set(key, sel.value); if (key === 'sound') { audio.unlock(); audio.blip(S.sound); } };
       ctl.appendChild(sel);
     } else if (type === 'step') {
@@ -587,7 +592,7 @@ function applySettings() {
   st.setProperty('--read-font', FONTS[S.font] || FONTS['Courier Prime']);
   st.setProperty('--alt-font', ALT_FONT(S.font));
   const f = S.font;
-  readAspect(f).then(a => { if (S?.font === f) st.setProperty('--read-aspect', a || 'none'); });
+  readAspect(f).then(a => { if (S && S.font === f) st.setProperty('--read-aspect', a || 'none'); });
   st.setProperty('--read-size', S.fontSize + 'px');
   st.setProperty('--read-lh', S.lineHeight);
   st.setProperty('--read-align', S.align);
@@ -609,7 +614,7 @@ function closeSheets() {
   const wasOpen = !$('#sheetBg').hidden;
   $('#sheetBg').hidden = true;
   document.querySelectorAll('.sheet').forEach(el => { el.hidden = true; });
-  document.activeElement?.blur?.();
+  if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   const sel = getSelection();
   if (!sel.isCollapsed && !textEl.contains(sel.anchorNode)) sel.removeAllRanges();   // or the next tap is swallowed
   if (wasOpen) flushAll();                  // stays paused: reading resumes only on the owner's tap (#39)
@@ -635,9 +640,9 @@ notesEl.addEventListener('input', () => {
   notesStatus.textContent = 'saved';
 });
 $('#btnQuote').onclick = () => {
-  const ch = book.parsed.chapters[chapterIndex(R.idx)]?.title;
+  const ch = (book.parsed.chapters[chapterIndex(R.idx)] || {}).title;
   const quote = `> ${sentences()[R.idx]}${ch && ch !== '—' ? ` (${ch})` : ''}\n`;
-  const v = notesEl.value, at = notesEl.selectionStart ?? v.length;
+  const v = notesEl.value, at = notesEl.selectionStart != null ? notesEl.selectionStart : v.length;
   const before = v.slice(0, at), lead = before && !before.endsWith('\n') ? '\n' : '';
   notesEl.value = before + lead + quote + v.slice(at);
   notesEl.dispatchEvent(new Event('input'));
@@ -682,7 +687,7 @@ function showWord(w) {
   const sel = getSelection(); sel.removeAllRanges(); sel.addRange(range);
 }
 $('#wordBack').onclick = () => { getSelection().removeAllRanges(); $('#wordPick').hidden = false; $('#wordDetail').hidden = true; };
-$('#wordShare').onclick = () => navigator.share?.({ text: $('#wordBig').textContent }).catch(() => {});
+$('#wordShare').onclick = () => { if (navigator.share) navigator.share({ text: $('#wordBig').textContent }).catch(() => {}); };
 $('#wordCopy').onclick = async () => {
   try { await navigator.clipboard.writeText($('#wordBig').textContent); $('#wordCopy').textContent = 'Copied ✓'; }
   catch { $('#wordCopy').textContent = 'Copy failed'; }
@@ -721,7 +726,7 @@ function renderGallery() {
     const ci = chapterIndex(Math.min(img.at, last));
     if (ci !== curCh) {
       curCh = ci;
-      const h = document.createElement('h3'); h.textContent = ch[ci]?.title === '—' ? 'Start' : ch[ci]?.title || '';
+      const h = document.createElement('h3'); const t = (ch[ci] || {}).title; h.textContent = t === '—' ? 'Start' : t || '';
       grid = document.createElement('div'); grid.className = 'gallery-grid';
       body.append(h, grid);
     }
@@ -738,7 +743,7 @@ async function openViewer(img, { inline = false } = {}) {
   if (inline) setPaused(true);
   viewing = { img };
   const ci = chapterIndex(Math.min(img.at, sentences().length - 1));
-  $('#viewerCaption').textContent = [book.parsed.chapters[ci]?.title, img.alt].filter(t => t && t !== '—' && !/^(image|img|cover|logo)$/i.test(t)).join(' · ');
+  $('#viewerCaption').textContent = [(book.parsed.chapters[ci] || {}).title, img.alt].filter(t => t && t !== '—' && !/^(image|img|cover|logo)$/i.test(t)).join(' · ');
   $('#viewerGo').hidden = inline;
   $('#viewerImg').src = (await assetUrl(img.path)) || '';
   $('#viewer').hidden = false;
@@ -748,7 +753,7 @@ function closeViewer({ fromHistory = false } = {}) {
   if (!viewing) return;
   viewing = null;
   $('#viewer').hidden = true; $('#viewerImg').removeAttribute('src');
-  if (!fromHistory && history.state?.viewer) history.back();      // stays paused (#39)
+  if (!fromHistory && history.state && history.state.viewer) history.back();      // stays paused (#39)
 }
 addEventListener('popstate', () => { if (viewing) closeViewer({ fromHistory: true }); });
 $('#viewerBack').onclick = $('#viewerClose').onclick = () => closeViewer();
@@ -763,7 +768,7 @@ $('#viewerGo').onclick = () => {
 function footMark(m) {
   const b = document.createElement('button');
   b.className = 'fn h'; b.textContent = m.label; b.title = 'Note ' + m.label;
-  b.addEventListener('pointerdown', e => e.stopPropagation());
+  b.addEventListener(PTR.down, e => e.stopPropagation());
   b.onclick = e => { e.stopPropagation(); openNote(m); };
   R.fn.push({ el: b, cp: m.cp });
   return b;
@@ -772,9 +777,9 @@ async function openNote(m) {
   setPaused(true);
   $('#noteTitle').textContent = 'Note ' + m.label;
   const body = $('#noteBody');
-  body.textContent = book.parsed.footnotes?.[m.target] || '…';
+  body.textContent = (book.parsed.footnotes || {})[m.target] || '…';
   openSheet('note');
-  if (!book.parsed.footnotes?.[m.target]) {
+  if (!(book.parsed.footnotes || {})[m.target]) {
     const [path, id] = m.target.split('#');
     const src = await assetText(path);
     body.textContent = (src && id && findNote(src, id)) || 'Note not found in this book.';
@@ -785,6 +790,7 @@ async function openNote(m) {
 // Firefox Android has no fullscreen menu entry; pages may only request it from a tap. Back gesture exits it.
 function setFullscreen(on) {
   const el = document.documentElement;
-  if (on && !document.fullscreenElement) el.requestFullscreen?.({ navigationUI: 'hide' }).catch(() => {});
-  else if (!on && document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+  const ok = p => { if (p && p.catch) p.catch(() => {}); };   // no fullscreen API at all on iOS 12: nothing happens
+  if (on && !document.fullscreenElement && el.requestFullscreen) ok(el.requestFullscreen({ navigationUI: 'hide' }));
+  else if (!on && document.fullscreenElement && document.exitFullscreen) ok(document.exitFullscreen());
 }

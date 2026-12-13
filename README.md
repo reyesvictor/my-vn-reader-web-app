@@ -3,7 +3,7 @@
 A visual-novel style EPUB reader for the browser, meant to replace the Expo app
 ([my-vn-reader-app](https://github.com/reyesvictor/my-vn-reader-app), private). Sentence by sentence, with a
 typewriter effect, sounds, auto mode, bionic reading and RSVP. Made for phone use (Pixel 7a, Firefox / Chrome) and
-installable as a PWA.
+installable as a PWA. Also runs on an old iPad stuck on iOS 12 (Safari 12.1, the engine of every iOS 12 browser).
 
 Live: https://reyesvictor.github.io/my-vn-reader-web-app/
 
@@ -28,13 +28,17 @@ js/store/db.js, library.js  IndexedDB (meta, parsed cache, files, per-book state
 js/sync/notion.js           optional sync through the owner's Notion (☁ in the library): state rows + EPUB uploads
 js/settings.js audio.js wake.js dim.js (night dim) stats.js (reading records)
 fonts/ sfx/ icons/ sw.js manifest.webmanifest
-tests/splitter.test.js      npm test (node ≥ 18, no dependencies)
+js/core/zip.js, inflate.js  EPUB unzip: DecompressionStream, or a small JS inflate where it is missing (iOS 12)
+tests/                      npm test (node ≥ 18, no dependencies): splitter, inflate vs zlib, iOS 12 syntax/API check
 ```
 
 ## Principles
 - **No build, no npm dependencies.** Plain HTML/CSS/JS (ES modules) served as static files. Third-party code,
   if ever needed, is vendored as a single `.js` file under `vendor/`.
-- Books stay on the device: EPUBs are unzipped in the browser (`DecompressionStream`) and stored in IndexedDB. The only
+- **Safari 12 compatible** (an iPad on iOS 12): no `?.` `??` `||=`, class fields, `matchAll`, `Blob.arrayBuffer()`
+  (use `new Response(blob).arrayBuffer()`), pointer events without a touch fallback, CSS `inset` or flex `gap` without
+  the `.no-flexgap` fallback. `tests/ios12.test.js` (in `npm test`) flags them; a line may opt out with `ios12-ok`.
+- Books stay on the device: EPUBs are unzipped in the browser (`DecompressionStream`, or `js/core/inflate.js`) and stored in IndexedDB. The only
   exception is the optional Notion sync (☁), which uploads them to the owner's own Notion with a token typed on the device
   (never stored in this repo).
 

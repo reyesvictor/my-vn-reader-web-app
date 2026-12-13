@@ -89,7 +89,7 @@ async function renderSyncParts() {
 
 let syncing = null;
 function runSync() {
-  syncing ||= (async () => {
+  if (!syncing) syncing = (async () => {
     try {
       const r = await syncNow(status, n => confirm(
         `First sync on this device: Notion already has ${n} of the same item(s) (book progress, default settings).\n\n` +
@@ -152,6 +152,16 @@ $('#fileInput').onchange = async e => {
   if (files.length === 1 && lastId) location.hash = '#/read/' + lastId;
   else { status(`Imported ${files.length} books.`); renderLibrary(); }
 };
+
+// Safari 12 (every browser on iOS 12) ignores `gap` in flexbox: css/app.css then spaces with margins.
+(() => {
+  const t = document.createElement('div');
+  t.style.cssText = 'display:flex;flex-direction:column;row-gap:1px;position:absolute;visibility:hidden';
+  t.append(document.createElement('div'), document.createElement('div'));
+  document.body.append(t);
+  if (t.scrollHeight !== 1) document.documentElement.classList.add('no-flexgap');
+  t.remove();
+})();
 
 addEventListener('hashchange', route);
 loadDim();

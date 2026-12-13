@@ -4,6 +4,6 @@
   "type": "module",
   "description": "No dependencies, no build. package.json only exists so node runs the ES-module tests.",
   "scripts": {
-    "test": "node tests/splitter.test.js"
+    "test": "node tests/splitter.test.js && node tests/inflate.test.js && node tests/ios12.test.js"
   }
 }

@@ -39,7 +39,7 @@ async function call(token, path, { method = 'GET', body, keepalive = false } = {
   }
 }
 
-const plain = rt => (rt || []).map(t => t.plain_text ?? t.text?.content ?? '').join('');
+const plain = rt => (rt || []).map(t => (t.plain_text != null ? t.plain_text : t.text && t.text.content != null ? t.text.content : '')).join('');
 // 2000-character pieces (Notion's limit per text object), never cutting a surrogate pair.
 export function pieces(s, n = 2000) {
   const out = [];
@@ -62,14 +62,14 @@ async function findDatabase(token, cfg) {
   const d = dbs.find(d => d.properties.Key && d.properties.Data) || dbs.find(d => /vn.?reader/i.test(name(d))) || dbs[0];
   if (d) return d;
   const page = (await call(token, 'search', { method: 'POST', body: { filter: { property: 'object', value: 'page' }, page_size: 50 } }))
-    .results.find(p => !p.archived && !p.in_trash && p.parent?.type !== 'database_id');
+    .results.find(p => !p.archived && !p.in_trash && (p.parent || {}).type !== 'database_id');
   if (!page) throw new SyncError(0, 'Notion: connect a page or database to the integration (page ⋯ → Connections).');
   return call(token, 'databases', { method: 'POST', body: { parent: { type: 'page_id', page_id: page.id },
     title: [{ type: 'text', text: { content: 'VN Reader sync' } }], properties: { Book: { title: {} }, ...PROPS } } });
 }
 async function openDatabase(token) {
   let d = await findDatabase(token, await getConfig());
-  const missing = Object.fromEntries(Object.entries(PROPS).filter(([k, v]) => d.properties[k]?.type !== Object.keys(v)[0]));
+  const missing = Object.fromEntries(Object.entries(PROPS).filter(([k, v]) => (d.properties[k] || {}).type !== Object.keys(v)[0]));
   if (Object.keys(missing).length) d = await call(token, 'databases/' + d.id, { method: 'PATCH', body: { properties: missing } });
   await setConfig({ dbId: d.id });
   return { id: d.id, title: Object.keys(d.properties).find(k => d.properties[k].type === 'title') };
@@ -90,13 +90,13 @@ async function readRows(token, dbase) {
   do {
     const r = await call(token, `databases/${dbase.id}/query`, { method: 'POST', body: { page_size: 100, ...(cursor && { start_cursor: cursor }) } });
     for (const p of r.results) {
-      const P = p.properties, key = plain(P.Key?.rich_text);
+      const P = p.properties, key = plain(P.Key && P.Key.rich_text);
       if (!key) continue;
-      let rt = P.Data?.rich_text || [];
-      if (rt.length < (P.Parts?.number || 0)) rt = await fullText(token, p.id, P.Data.id);
+      let rt = (P.Data && P.Data.rich_text) || [];
+      if (rt.length < ((P.Parts && P.Parts.number) || 0)) rt = await fullText(token, p.id, P.Data.id);
       let data = null;
       try { data = JSON.parse(plain(rt)); } catch { /* half-written row: ignored, the newest side rewrites it */ }
-      const row = { pageId: p.id, key, updated: P.Updated?.number || 0, data, hasFile: !!P.EPUB?.files?.length };
+      const row = { pageId: p.id, key, updated: (P.Updated && P.Updated.number) || 0, data, hasFile: !!(P.EPUB && P.EPUB.files && P.EPUB.files.length) };
       const prev = rows.get(key);
       if (!prev || row.updated > prev.updated) rows.set(key, row);
     }
@@ -146,7 +146,7 @@ export async function syncNow(onStatus = () => {}, chooseFirst = async () => 're
   const token = cfg.token;
   onStatus('Syncing with Notion…');
   const dbase = await openDatabase(token);
-  const limit = cfg.maxUpload || (await call(token, 'users/me')).bot?.workspace_limits?.max_file_upload_size_in_bytes || 5 * 1024 * 1024;
+  const limit = cfg.maxUpload || (((await call(token, 'users/me')).bot || {}).workspace_limits || {}).max_file_upload_size_in_bytes || 5 * 1024 * 1024;
   const rows = await readRows(token, dbase);
   const pages = {}; rows.forEach((r, k) => { pages[k] = r.pageId; });
   const res = { pulled: 0, pushed: 0, uploaded: 0, skipped: [], remote: [] };
@@ -166,10 +166,10 @@ export async function syncNow(onStatus = () => {}, chooseFirst = async () => 're
 
   // Default settings
   const def = await db.get('kv', 'defaults'), defAt = (await db.get('kv', 'defaultsAt')) || 0, rDef = rows.get('defaults');
-  if (rDef?.data && rDef.updated > defAt) {
+  if (rDef && rDef.data && rDef.updated > defAt) {
     await db.put('kv', 'defaults', rDef.data); await db.put('kv', 'defaultsAt', rDef.updated); res.pulled++;
   } else if (def && (!rDef || defAt > rDef.updated)) {
-    pages.defaults = await writeRow(token, dbase, { pageId: rDef?.pageId, key: 'defaults', title: 'Default settings', data: def, updated: defAt || Date.now() });
+    pages.defaults = await writeRow(token, dbase, { pageId: rDef && rDef.pageId, key: 'defaults', title: 'Default settings', data: def, updated: defAt || Date.now() });
     res.pushed++;
   }
 
@@ -178,31 +178,31 @@ export async function syncNow(onStatus = () => {}, chooseFirst = async () => 're
   const synced = { ...(cfg.synced || {}) };
   for (const id of ids) {
     const [state, meta, row] = [await db.get('state', id), await db.get('meta', id), rows.get(id)];
-    const local = state?.updatedAt || 0, remote = row?.data ? row.updated : -1;
-    if (row?.data && remote > local) {
+    const local = (state && state.updatedAt) || 0, remote = row && row.data ? row.updated : -1;
+    if (row && row.data && remote > local) {
       await db.put('state', id, { ...row.data.state, updatedAt: remote });
-      if (meta && row.data.meta) await db.put('meta', id, { ...meta, total: row.data.meta.total ?? meta.total });
+      if (meta && row.data.meta) await db.put('meta', id, { ...meta, total: row.data.meta.total != null ? row.data.meta.total : meta.total });
       synced[id] = remote; res.pulled++;
     } else if (state && local > remote) {
-      const info = meta ? { title: meta.title, author: meta.author, total: meta.total } : row?.data?.meta || { title: id };
-      pages[id] = await writeRow(token, dbase, { pageId: row?.pageId, key: id, title: info.title, data: { v: 1, meta: info, state }, updated: local });
+      const info = meta ? { title: meta.title, author: meta.author, total: meta.total } : (row && row.data && row.data.meta) || { title: id };
+      pages[id] = await writeRow(token, dbase, { pageId: row && row.pageId, key: id, title: info.title, data: { v: 1, meta: info, state }, updated: local });
       synced[id] = local; res.pushed++;
     } else if (state && local === remote) synced[id] = local;   // already equal: nothing for pushChanges to send
   }
 
   // EPUB files: upload the ones Notion doesn't have (once), list the ones only Notion has
   for (const id of await db.keys('files')) {
-    if (rows.get(id)?.hasFile || !pages[id]) continue;
+    if ((rows.get(id) || {}).hasFile || !pages[id]) continue;
     const [blob, meta] = [await db.get('files', id), await db.get('meta', id)];
     if (!blob) continue;
-    onStatus(`Uploading “${meta?.title || id}” to Notion…`);
-    try { await uploadEpub(token, pages[id], blob, fileName(meta?.title), limit); res.uploaded++; }
-    catch (e) { if (e.status === 401) throw e; res.skipped.push(`${meta?.title || id} (${e.message})`); console.warn(e); }
+    onStatus(`Uploading “${(meta && meta.title) || id}” to Notion…`);
+    try { await uploadEpub(token, pages[id], blob, fileName(meta && meta.title), limit); res.uploaded++; }
+    catch (e) { if (e.status === 401) throw e; res.skipped.push(`${(meta && meta.title) || id} (${e.message})`); console.warn(e); }
   }
   for (const [id, row] of rows) {
     if (id === 'defaults' || !row.hasFile || await db.get('meta', id)) continue;
     const state = await db.get('state', id);
-    res.remote.push({ id, pageId: row.pageId, ...(row.data?.meta || { title: id }), index: state?.index || 0 });
+    res.remote.push({ id, pageId: row.pageId, ...((row.data && row.data.meta) || { title: id }), index: (state && state.index) || 0 });
   }
   await setConfig({ pages, synced, remote: res.remote, maxUpload: limit, titleProp: dbase.title, lastSync: Date.now(), error: '' });
   return res;
@@ -217,7 +217,7 @@ export async function pushChanges() {
   const synced = { ...(cfg.synced || {}) };
   for (const id of await db.keys('state')) {
     const state = await db.get('state', id);
-    if (!state?.updatedAt || state.updatedAt <= (synced[id] || 0) || !cfg.pages[id]) continue;
+    if (!(state && state.updatedAt) || state.updatedAt <= (synced[id] || 0) || !cfg.pages[id]) continue;
     const meta = await db.get('meta', id);
     const info = meta ? { title: meta.title, author: meta.author, total: meta.total } : { title: id };
     const data = { v: 1, meta: info, state };
@@ -232,12 +232,12 @@ export async function pushChanges() {
 export async function downloadEpub(pageId) {
   const { token } = await getConfig();
   const page = await call(token, 'pages/' + pageId);
-  const part = f => +(f.name.match(/\.part(\d+)of\d+\.epub$/)?.[1] || 0);
-  const files = [...(page.properties.EPUB?.files || [])].sort((a, b) => part(a) - part(b));
+  const part = f => +((f.name.match(/\.part(\d+)of\d+\.epub$/) || [])[1] || 0);
+  const files = [...((page.properties.EPUB && page.properties.EPUB.files) || [])].sort((a, b) => part(a) - part(b));
   if (!files.length) throw new SyncError(0, 'This book has no file on Notion.');
   const blobs = [];
   for (const f of files) {
-    const r = await fetch(f.file?.url || f.external?.url);
+    const r = await fetch((f.file && f.file.url) || (f.external && f.external.url));
     if (!r.ok) throw new SyncError(r.status, `Download failed (${r.status}).`);
     blobs.push(await r.blob());
   }

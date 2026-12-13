@@ -9,6 +9,7 @@ export const PARSER_VERSION = 105 + SPLITTER_VERSION;   // bump to force re-pars
 const BLOCK = new Set(['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'blockquote', 'section', 'article',
   'header', 'footer', 'aside', 'dt', 'dd', 'pre', 'table', 'tr', 'td', 'th', 'figure', 'figcaption', 'ul', 'ol',
   'dl', 'br', 'hr', 'body', 'nav', 'center', 'main']);
+const def = (v, d) => (v != null ? v : d);   // v ?? d (Safari 12 has no ?? nor ?.)
 const SKIP = new Set(['script', 'style', 'head', 'title', 'svg:title', 'noscript']);
 const HEADING = /^h[1-6]$/;
 const MARK = '\uE000';                         // placeholder for a footnote marker while a paragraph is collected
@@ -52,13 +53,13 @@ const byLocal = (root, name) => [...root.getElementsByTagNameNS('*', name)];
 export async function parseEpub(buffer) {
   const zip = await unzip(buffer);
   const container = xml(await zip.text('META-INF/container.xml'));
-  const opfPath = byLocal(container, 'rootfile')[0]?.getAttribute('full-path');
+  const rf = byLocal(container, 'rootfile')[0], opfPath = rf && rf.getAttribute('full-path');
   if (!opfPath) throw new Error('Invalid EPUB: no content.opf');
   const opf = xml(await zip.text(opfPath));
 
   const meta = {
-    title: byLocal(opf, 'title')[0]?.textContent.trim() || 'Untitled',
-    author: byLocal(opf, 'creator')[0]?.textContent.trim() || '',
+    title: (byLocal(opf, 'title')[0] || { textContent: '' }).textContent.trim() || 'Untitled',
+    author: (byLocal(opf, 'creator')[0] || { textContent: '' }).textContent.trim() || '',
   };
   const manifest = new Map();
   for (const it of byLocal(opf, 'item')) {
@@ -69,7 +70,7 @@ export async function parseEpub(buffer) {
     });
   }
   const spineEl = byLocal(opf, 'spine')[0];
-  const spine = byLocal(opf, 'itemref').map(r => manifest.get(r.getAttribute('idref'))?.path).filter(Boolean);
+  const spine = byLocal(opf, 'itemref').map(r => (manifest.get(r.getAttribute('idref')) || {}).path).filter(Boolean);
 
   // ---- text ----
   const sentences = [], headings = [], images = [], notes = {}, footnotes = {};
@@ -113,7 +114,7 @@ export async function parseEpub(buffer) {
       const ms = marks;
       buf = ''; marks = [];
       if (!text) {                    // a marker alone in its block: attach it to the previous sentence
-        if (sentences.length) for (const m of ms) (notes[sentences.length - 1] ||= []).push({ ...m, pos: sentences[sentences.length - 1].length });
+        if (sentences.length) for (const m of ms) (notes[sentences.length - 1] || (notes[sentences.length - 1] = [])).push({ ...m, pos: sentences[sentences.length - 1].length });
         return;
       }
       for (const id of pending) anchorAt[path + '#' + id] = sentences.length;
@@ -132,9 +133,9 @@ export async function parseEpub(buffer) {
         if (rs.length) styles[base + j] = rs;
       });
       ms.forEach((m, k) => {
-        const o = Math.min(offs[k] ?? text.length, text.length);
+        const o = Math.min(def(offs[k], text.length), text.length);
         let j = 0; while (j + 1 < parts.length && starts[j + 1] <= o) j++;
-        (notes[base + j] ||= []).push({ ...m, pos: Math.max(0, Math.min(o - starts[j], parts[j].length)) });
+        (notes[base + j] || (notes[base + j] = [])).push({ ...m, pos: Math.max(0, Math.min(o - starts[j], parts[j].length)) });
       });
       paras.push(base);
       sentences.push(...parts);
@@ -151,7 +152,7 @@ export async function parseEpub(buffer) {
         // Footnote bodies (the targets of markers met earlier) leave the reading flow; their text goes to
         // `footnotes` for the pop-up (#30). Never headings, never long blocks (a chapter <section id> stays).
         const noteKey = noteBodyKey(child, tag, path, noteTargets);
-        if (noteKey) { footnotes[noteKey] = noteText(doc.getElementById?.(noteKey.split('#')[1]) || child); continue; }
+        if (noteKey) { footnotes[noteKey] = noteText((doc.getElementById && doc.getElementById(noteKey.split('#')[1])) || child); continue; }
         if (id) pending.push(id);
         if (tag === 'img' || tag === 'image') {
           const href = child.getAttribute('src') || child.getAttribute('href') || child.getAttributeNS('http://www.w3.org/1999/xlink', 'href');
@@ -162,7 +163,7 @@ export async function parseEpub(buffer) {
         // keeps their place so the reader can draw a clickable marker there (#30).
         const txt = child.textContent.trim();
         if (isMarker(child, txt)) {
-          const target = tag === 'a' ? child.getAttribute('href') : child.querySelector('a')?.getAttribute('href');
+          const target = tag === 'a' ? child.getAttribute('href') : (child.querySelector('a') || { getAttribute: () => undefined }).getAttribute('href');
           if (target) {
             const key = resolvePath(path, target) + '#' + (target.split('#')[1] || '');
             noteTargets.add(key);
@@ -191,7 +192,7 @@ export async function parseEpub(buffer) {
   const toc = await readToc(zip, manifest, spineEl);
   let chapters = [];
   for (const e of toc) {
-    const at = e.anchor ? anchorAt[e.path + '#' + e.anchor] ?? fileStart[e.path] : fileStart[e.path];
+    const at = e.anchor ? def(anchorAt[e.path + '#' + e.anchor], fileStart[e.path]) : fileStart[e.path];
     if (at == null || at >= sentences.length) continue;
     chapters.push({ title: e.title || 'Untitled', start: at, depth: e.depth });
   }
@@ -200,7 +201,7 @@ export async function parseEpub(buffer) {
   if (!chapters.length) {            // no usable TOC: one chapter per spine file
     spine.forEach((p, i) => {
       if (fileStart[p] == null || fileStart[p] >= sentences.length) return;
-      const next = spine.slice(i + 1).map(q => fileStart[q]).find(v => v != null) ?? sentences.length;
+      const next = def(spine.slice(i + 1).map(q => fileStart[q]).find(v => v != null), sentences.length);
       if (next === fileStart[p]) return;
       const h = headings.find(x => x >= fileStart[p] && x < next);
       chapters.push({ title: h != null ? sentences[h] : `Section ${chapters.length + 1}`, start: fileStart[p], depth: 0 });
@@ -232,7 +233,7 @@ function sceneBreaks(gaps, fileParas, sentences, heads) {
   const merged = [];
   for (const g of gaps) {
     const last = merged[merged.length - 1];
-    if (last && last.at === g.at && last.file === g.file) last.strong ||= g.strong;
+    if (last && last.at === g.at && last.file === g.file) last.strong = last.strong || g.strong;
     else merged.push({ ...g });
   }
   const inside = merged.filter(g => {
@@ -245,7 +246,7 @@ function sceneBreaks(gaps, fileParas, sentences, heads) {
     if (!SENTENCE_END.test(sentences[g.at - 1])) continue;
     const prev = inside.slice(0, k).reverse().find(x => !x.strong && x.file === g.file);
     const next = inside.slice(k + 1).find(x => !x.strong && x.file === g.file);
-    const before = g.para - (prev?.para ?? fileParas[g.file][0]), after = (next?.para ?? fileParas[g.file][1]) - g.para;
+    const before = g.para - def(prev && prev.para, fileParas[g.file][0]), after = def(next && next.para, fileParas[g.file][1]) - g.para;
     if (before <= 1 || after <= 1 || (before <= 4 && after <= 4)) continue;
     out.push(g.at);
   }
@@ -263,11 +264,11 @@ function noteBodyKey(el, tag, path, targets) {
   if (id && targets.has(path + '#' + id) && !isMarker(el, el.textContent.trim()) && len < 3000) return path + '#' + id;
   if (BLOCK.has(tag) && len < 1500) {
     const first = el.querySelector('[id]');
-    const fid = first?.getAttribute('id');
+    const fid = first && first.getAttribute('id');
     if (fid && targets.has(path + '#' + fid) && isMarker(first, first.textContent.trim())
         && normalizeSpace(el.textContent).startsWith(first.textContent.trim())) return path + '#' + fid;
   }
-  const type = el.getAttribute('epub:type') || el.getAttributeNS?.('http://www.idpf.org/2007/ops', 'type') || '';
+  const type = el.getAttribute('epub:type') || (el.getAttributeNS && el.getAttributeNS('http://www.idpf.org/2007/ops', 'type')) || '';
   if (id && /\b(foot|end|rear)?note\b/.test(type) && len < 3000) return path + '#' + id;
   return null;
 }
@@ -284,7 +285,7 @@ export function noteText(el) {
 // Lazy fallback for a target that wasn't collected while parsing (e.g. a notes file outside the spine).
 export function findNote(src, id) {
   const doc = html(src);
-  const el = doc.getElementById?.(id) || [...doc.getElementsByTagName('*')].find(e => e.getAttribute('id') === id);
+  const el = (doc.getElementById && doc.getElementById(id)) || [...doc.getElementsByTagName('*')].find(e => e.getAttribute('id') === id);
   return el ? noteText(el) : null;
 }
 
@@ -303,7 +304,7 @@ async function readToc(zip, manifest, spineEl) {
     }
     if (out.length) return out;
   }
-  const ncxId = spineEl?.getAttribute('toc');
+  const ncxId = spineEl && spineEl.getAttribute('toc');
   const ncx = (ncxId && manifest.get(ncxId)) || items.find(i => i.type === 'application/x-dtbncx+xml');
   if (!ncx) return [];
   const doc = xml(await zip.text(ncx.path) || '<x/>');
@@ -311,8 +312,8 @@ async function readToc(zip, manifest, spineEl) {
   const visit = (el, depth) => {
     for (const np of el.children) {
       if (np.localName !== 'navPoint') continue;
-      const label = byLocal(np, 'text')[0]?.textContent || '';
-      const src = [...np.children].find(c => c.localName === 'content')?.getAttribute('src');
+      const label = (byLocal(np, 'text')[0] || {}).textContent || '';
+      const ct = [...np.children].find(c => c.localName === 'content'), src = ct && ct.getAttribute('src');
       if (src) out.push({ title: normalizeSpace(label), path: resolvePath(ncx.path, src), anchor: src.split('#')[1], depth });
       visit(np, depth + 1);
     }

@@ -10,7 +10,7 @@ const STORES = ['meta', 'parsed', 'files', 'state', 'kv'];
 let dbp = null;
 
 function open() {
-  dbp ||= new Promise((resolve, reject) => {
+  if (!dbp) dbp = new Promise((resolve, reject) => {
     const r = indexedDB.open('vn-reader', 1);
     r.onupgradeneeded = () => STORES.forEach(s => r.result.objectStoreNames.contains(s) || r.result.createObjectStore(s));
     r.onsuccess = () => resolve(r.result);
@@ -23,7 +23,7 @@ async function run(store, mode, fn) {
   return new Promise((resolve, reject) => {
     const tx = db.transaction(store, mode);
     const req = fn(tx.objectStore(store));
-    tx.oncomplete = () => resolve(req?.result);
+    tx.oncomplete = () => resolve(req && req.result);
     tx.onerror = () => reject(tx.error);
   });
 }

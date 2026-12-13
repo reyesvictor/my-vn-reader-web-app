@@ -9,7 +9,7 @@ export const IDLE_CAP = 3 * 60e3;
 
 export function initStats(state, meta) {
   if (state.stats) return state.stats;
-  return (state.stats = { v: 1, addedAt: meta?.addedAt || Date.now(), startedAt: null, preTracking: (state.index || 0) > 0,
+  return (state.stats = { v: 1, addedAt: (meta && meta.addedAt) || Date.now(), startedAt: null, preTracking: (state.index || 0) > 0,
     trackedFrom: Date.now(), finishedAt: null, activeMs: 0, sentences: 0, words: 0 });
 }
 
