@@ -25,6 +25,7 @@ js/core/zip.js              ZIP reader (native DecompressionStream)
 js/core/epub.js             EPUB → sentences / headings / chapters (spine + nav/ncx TOC, #anchors) / images / notes / scene breaks
 js/core/splitter.js         sentence splitter (abbreviations, quotes « » „ “ ” "…") — pure, tested in node
 js/store/db.js, library.js  IndexedDB (meta, parsed cache, files, per-book state, kv)
+js/sync/notion.js           optional sync through the owner's Notion (☁ in the library): state rows + EPUB uploads
 js/settings.js audio.js wake.js dim.js (night dim) stats.js (reading records)
 fonts/ sfx/ icons/ sw.js manifest.webmanifest
 tests/splitter.test.js      npm test (node ≥ 18, no dependencies)
@@ -33,7 +34,9 @@ tests/splitter.test.js      npm test (node ≥ 18, no dependencies)
 ## Principles
 - **No build, no npm dependencies.** Plain HTML/CSS/JS (ES modules) served as static files. Third-party code,
   if ever needed, is vendored as a single `.js` file under `vendor/`.
-- Books never leave the device: EPUBs are unzipped in the browser (`DecompressionStream`) and stored in IndexedDB.
+- Books stay on the device: EPUBs are unzipped in the browser (`DecompressionStream`) and stored in IndexedDB. The only
+  exception is the optional Notion sync (☁), which uploads them to the owner's own Notion with a token typed on the device
+  (never stored in this repo).
 
 ## Run locally
 ```bash

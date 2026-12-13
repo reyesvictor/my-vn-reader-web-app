@@ -54,6 +54,13 @@ select { background:var(--panel); border:1px solid var(--line); border-radius:8p
 .book .del { background:none; border:none; color:var(--dim); font-size:18px; padding:14px; }
 .continue { display:block; width:100%; text-align:left; margin-bottom:16px; padding:14px; border-color:var(--accent); }
 .continue small { color:var(--dim); display:block; }
+.lib-actions { display:flex; align-items:center; gap:6px; }
+.lib-sub { color:var(--dim); font-size:12px; text-transform:uppercase; letter-spacing:1px; margin:22px 0 8px; }
+.book.cloud .open { opacity:.7; }
+#syncSheet input { background:var(--bg); border:1px solid var(--line); border-radius:8px; padding:8px 10px; min-width:0; }
+#syncToken { flex:1; max-width:60%; }
+button.primary { border-color:var(--accent); color:var(--accent); }
+.sync-info { margin-top:12px; white-space:pre-line; }
 .lib-foot { color:var(--dim); font-size:12px; margin-top:24px; font-family:system-ui, sans-serif; }
 
 /* ---------- Reader ---------- */

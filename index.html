@@ -16,13 +16,17 @@
 <section id="library" class="view" hidden>
   <header class="lib-head">
     <h1>VN Library</h1>
-    <label class="btn primary">+ Import EPUB<input id="fileInput" type="file" accept=".epub,application/epub+zip" multiple hidden></label>
+    <div class="lib-actions">
+      <button id="btnSync" class="icon" title="Notion sync">☁</button>
+      <label class="btn primary">+ Import EPUB<input id="fileInput" type="file" accept=".epub,application/epub+zip" multiple hidden></label>
+    </div>
   </header>
   <p id="libStatus" class="lib-status"></p>
   <div id="continue"></div>
   <ul id="bookList" class="book-list"></ul>
-  <p class="lib-foot">Books stay on this phone (nothing is uploaded). Removing a book keeps its progress and
-    settings: import the same file again to get them back.</p>
+  <h3 id="cloudHead" class="lib-sub" hidden>On Notion, not on this device</h3>
+  <ul id="cloudList" class="book-list"></ul>
+  <p id="libFoot" class="lib-foot"></p>
 </section>
 
 <!-- READER -->
@@ -56,6 +60,15 @@
 <div id="settingsSheet" class="sheet" hidden>
   <div class="sheet-head"><h2>Settings</h2><button class="icon close">✕</button></div>
   <div id="settingsBody"></div>
+</div>
+<div id="syncSheet" class="sheet" hidden>
+  <div class="sheet-head"><h2>Notion sync</h2><button class="icon close">✕</button></div>
+  <p class="sheet-hint">Syncs progress, settings, notes and the EPUBs through your Notion. Paste the token of your internal
+    integration (Notion → Settings → Connections → Develop or manage integrations) and connect the integration to your
+    vn-reader database (⋯ → Connections). The token stays on this device.</p>
+  <div class="row"><span>Token</span><input id="syncToken" type="password" autocomplete="off" spellcheck="false" placeholder="ntn_…"></div>
+  <div class="actions"><button id="syncSave" class="primary">Save &amp; sync</button><button id="syncNowBtn">Sync now</button><button id="syncOff">Turn off</button></div>
+  <p id="syncInfo" class="sheet-hint sync-info"></p>
 </div>
 <div id="chaptersSheet" class="sheet" hidden>
   <div class="sheet-head"><h2>Chapters</h2><button class="icon close">✕</button></div>

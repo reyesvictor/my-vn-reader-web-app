@@ -31,6 +31,7 @@ export const get = (store, key) => run(store, 'readonly', s => s.get(key));
 export const put = (store, key, value) => run(store, 'readwrite', s => s.put(value, key));
 export const del = (store, key) => run(store, 'readwrite', s => s.delete(key));
 export const all = store => run(store, 'readonly', s => s.getAll());
+export const keys = store => run(store, 'readonly', s => s.getAllKeys());
 
 export async function bookId(buffer) {
   const hash = await crypto.subtle.digest('SHA-256', buffer);

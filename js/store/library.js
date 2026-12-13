@@ -57,7 +57,7 @@ export async function listBooks() {
 }
 
 export async function defaultSettings() { return migrateSettings({ ...DEFAULTS, ...((await db.get('kv', 'defaults')) || {}) }); }
-export const saveDefaults = settings => db.put('kv', 'defaults', settings);
+export const saveDefaults = async settings => { await db.put('kv', 'defaults', settings); await db.put('kv', 'defaultsAt', Date.now()); };   // defaultsAt: sync (#36)
 export const saveState = (id, state) => db.putSoon('state', id, { ...state, updatedAt: Date.now() });
 
 // Same sentence text, nearest to the old index (the parse changed around it). Falls back to the old index.

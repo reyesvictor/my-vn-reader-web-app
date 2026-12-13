@@ -1,8 +1,9 @@
 // App entry: hash routing between the library (#/) and the reader (#/read/<id>).
 import { importFile, openBook, removeBook, listBooks, defaultSettings } from './store/library.js';
 import { openReader, closeReader } from './ui/reader.js';
-import { get } from './store/db.js';
+import { get, flushAll } from './store/db.js';
 import { loadDim } from './dim.js';
+import { syncNow, pushChanges, downloadEpub, getConfig, setConfig } from './sync/notion.js';
 
 const $ = s => document.querySelector(s);
 const status = msg => { $('#libStatus').textContent = msg || ''; };
@@ -20,7 +21,8 @@ async function route() {
     $('#reader').hidden = true; $('#library').hidden = false;
     document.body.dataset.theme = (await defaultSettings()).theme;
     document.querySelector('meta[name=theme-color]').content = getComputedStyle(document.body).getPropertyValue('--bg').trim();
-    renderLibrary();
+    await renderLibrary();
+    runSync();
   }
 }
 
@@ -36,6 +38,7 @@ async function renderLibrary() {
     b.onclick = () => { location.hash = '#/read/' + cont.id; };
     $('#continue').appendChild(b);
   }
+  await renderSyncParts();
   if (!books.length) { list.innerHTML = '<li class="lib-foot">No books yet. Import an EPUB.</li>'; return; }
   for (const book of books) {
     const pct = Math.round(((book.index || 0) + 1) / Math.max(1, book.total) * 100);
@@ -54,6 +57,89 @@ async function renderLibrary() {
     li.append(open, del); list.appendChild(li);
   }
 }
+
+// ---------------------------------------------------------------- Notion sync (#36)
+const pct = b => Math.round(((b.index || 0) + 1) / Math.max(1, b.total || 1) * 100);
+async function renderSyncParts() {
+  const cfg = await getConfig();
+  $('#libFoot').textContent = cfg.token
+    ? 'Synced with Notion: progress, settings, notes and EPUBs. Removing a book keeps its progress and settings.'
+    : 'Books stay on this device (nothing is uploaded, ☁ to sync with Notion). Removing a book keeps its progress and settings: import the same file again to get them back.';
+  const remote = cfg.token ? cfg.remote || [] : [];
+  const list = $('#cloudList'); list.innerHTML = '';
+  $('#cloudHead').hidden = !remote.length;
+  for (const r of remote) {
+    const li = document.createElement('li'); li.className = 'book cloud';
+    const open = document.createElement('button'); open.className = 'open';
+    const t = document.createElement('span'); t.className = 't'; t.textContent = r.title;
+    const a = document.createElement('span'); a.className = 'a';
+    a.textContent = `${r.author ? r.author + ' · ' : ''}${r.index ? pct(r) + '%' : 'new'} · tap to download`;
+    open.append(t, a);
+    open.onclick = async () => {
+      try {
+        status(`Downloading “${r.title}”…`);
+        const { id } = await importFile(await downloadEpub(r.pageId));
+        await setConfig({ remote: (await getConfig()).remote.filter(x => x.id !== r.id) });
+        status(''); location.hash = '#/read/' + id;
+      } catch (e) { status(e.message); console.error(e); }
+    };
+    li.append(open); list.appendChild(li);
+  }
+}
+
+let syncing = null;
+function runSync() {
+  syncing ||= (async () => {
+    try {
+      const r = await syncNow(status, n => confirm(
+        `First sync on this device: Notion already has ${n} of the same item(s) (book progress, default settings).\n\n` +
+        `OK = keep THIS device's (it replaces Notion's).\nCancel = take Notion's (it replaces this device's).`) ? 'local' : 'remote');
+      if (r) {
+        const bits = [r.pulled && `${r.pulled} ↓`, r.pushed && `${r.pushed} ↑`, r.uploaded && `${r.uploaded} EPUB uploaded`].filter(Boolean);
+        status(`Synced with Notion ✓${bits.length ? ' (' + bits.join(', ') + ')' : ''}` +
+          (r.skipped.length ? ` · not uploaded: ${r.skipped.join(', ')}` : ''));
+      }
+    } catch (e) { await setConfig({ error: e.message }); status(e.message); console.error(e); }
+    syncing = null;
+    if (!$('#library').hidden) renderLibrary();
+    renderSyncInfo();
+  })();
+  return syncing;
+}
+document.addEventListener('visibilitychange', () => {   // the reader saved first (its listener runs before this one)
+  if (document.visibilityState === 'hidden' && !syncing) flushAll().then(pushChanges).catch(e => console.warn('sync push', e));
+});
+
+async function renderSyncInfo() {
+  const cfg = await getConfig();
+  $('#syncInfo').textContent = !cfg.token ? 'Sync is off.'
+    : cfg.error ? cfg.error
+    : cfg.lastSync ? `Last sync: ${new Date(cfg.lastSync).toLocaleString()}` : 'Not synced yet.';
+  $('#syncNowBtn').disabled = $('#syncOff').disabled = !cfg.token;
+}
+$('#btnSync').onclick = async () => {
+  const cfg = await getConfig();
+  $('#syncToken').value = cfg.token || '';
+  await renderSyncInfo();
+  $('#sheetBg').hidden = false; $('#syncSheet').hidden = false;
+};
+$('#syncSave').onclick = async () => {
+  const token = $('#syncToken').value.trim();
+  if (!/^(ntn_|secret_)\S{20,}$/.test(token)) {
+    $('#syncInfo').textContent = 'That is not a Notion token: it starts with ntn_ (Notion → integration → API token → copy).'; return;
+  }
+  const old = await getConfig();
+  await setConfig({ token, error: '',
+    ...(token !== old.token && { dbId: '', pages: {}, synced: {}, maxUpload: 0, lastSync: 0 }) });   // another integration: find its database again, first sync again
+  $('#syncInfo').textContent = 'Syncing…';
+  await runSync();
+};
+$('#syncNowBtn').onclick = () => { $('#syncInfo').textContent = 'Syncing…'; runSync(); };
+$('#syncOff').onclick = async () => {
+  if (!confirm('Turn off Notion sync on this device?\n\nNothing is deleted, here or on Notion.')) return;
+  await setConfig({ token: '', error: '' });
+  renderSyncInfo(); renderLibrary(); status('');
+};
 
 $('#fileInput').onchange = async e => {
   const files = [...e.target.files]; e.target.value = '';
