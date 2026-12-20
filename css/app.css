@@ -266,6 +266,17 @@ a.btn { text-decoration:none; }
 [data-theme="Arcade"] #pauseMark span::before { content:'PAUSE'; font:18px 'Press Start 2P', monospace; text-shadow:3px 3px 0 #000; }
 [data-theme="Arcade"] #pauseMark small { font-size:8px; }
 
+/* ---- Desktop (a mouse and a wide window; phones and tablets never match) ----
+   The reader keeps a centred reading column instead of running edge to edge. The stage stays full width, so the
+   left / middle / right tap zones and the theme layers (VHS, snow, horror) still cover the whole screen. */
+@media (min-width: 1000px) and (hover: hover) and (pointer: fine) {
+  #reader { --col: 860px; }
+  .hud.top { left:calc(50% - var(--col) / 2); right:calc(50% - var(--col) / 2); }
+  #textBox { left:calc(50% - var(--col) / 2 + 22px); right:calc(50% - var(--col) / 2 + 22px); }
+  #pct { padding-right:calc(50% - var(--col) / 2 + 10px); }
+  #text.rsvp { font-size:min(calc(var(--read-size) * 1.6), calc((var(--col) - 48px) / var(--rsvp-n, 1) / .62)); }
+}
+
 /* ---- iOS 12 (Safari 12: every browser on the owner's iPad Air) ---- */
 /* No gap in flexbox: main.js sets .no-flexgap on <html> when the browser ignores it. */
 .no-flexgap .lib-head > * + *, .no-flexgap .row > * + * { margin-left:10px; }
