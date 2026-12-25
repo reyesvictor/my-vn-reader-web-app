@@ -104,6 +104,18 @@ button.primary { border-color:var(--accent); color:var(--accent); }
   animation:scene-mark 2.2s ease-in forwards; }
 @keyframes scene-mark { 0% { opacity:0; } 12%, 70% { opacity:1; } 100% { opacity:0; } }
 @media (prefers-reduced-motion: reduce) { #textBox.scene #text, #textBox.scene #text.rsvp::before { animation:none; } }
+/* new chapter without a title in the text (#62): a diamond, two lines drawing outward from it, and the sentence fades in.
+   RSVP: alone on screen, between the two chapters */
+#textBox.chap #text::before, #text.rsvp.chap-card::before { content:'\25C6'; display:block; width:200px;
+  margin:0 auto 1em; text-align:center; color:var(--accent); font:20px/20px system-ui, sans-serif;
+  background-image:linear-gradient(var(--accent), var(--accent)), linear-gradient(var(--accent), var(--accent));
+  background-repeat:no-repeat; background-position:right 116px top 50%, left 116px top 50%;
+  background-size:70px 1px; animation:chap-draw 1.1s ease-out; }
+#text.rsvp.chap-card { display:block; }
+#text.rsvp.chap-card::before { margin-bottom:0; }
+#textBox.chap #text { animation:scene-in .9s ease-out; }
+@keyframes chap-draw { from { background-size:0 1px; } }
+@media (prefers-reduced-motion: reduce) { #textBox.chap #text, #textBox.chap #text::before, #text.rsvp.chap-card::before { animation:none; } }
 #pauseMark { position:absolute; top:0; right:0; bottom:0; left:0; display:none; place-content:center; justify-items:center; gap:6px; color:var(--fg); pointer-events:none; z-index:2; }
 #pauseMark span { font-size:56px; line-height:1; opacity:.18; }
 #pauseMark small { position:absolute; left:0; right:0; bottom:calc(env(safe-area-inset-bottom) + 34px); text-align:center;

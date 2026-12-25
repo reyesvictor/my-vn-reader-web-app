@@ -20,6 +20,7 @@ export const DEFAULTS = {
   eyeRest: 5,            // RSVP: rest the eyes every N minutes of reading (0 = off)…
   eyeRestFor: 20,        // …for this many seconds, with a countdown
   sceneBreaks: true,     // * * * on the first sentence after a scene / point-of-view change (#42)
+  chapterCue: true,      // ◆ with two lines drawing out, on the first sentence of a chapter that has no title in the text (#62)
   auto: false,
   autoBase: 900,         // ms pause after a sentence is fully shown…
   autoPerChar: 15,       // …plus this many ms per character (typing at 25 cps already paces the reading)

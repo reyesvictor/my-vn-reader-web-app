@@ -57,6 +57,10 @@ function countRead(i) {             // sentence i was read and the reader moves 
 // ---------------------------------------------------------------- engine
 const sentences = () => book.parsed.sentences;
 const sceneAt = i => !!(book.parsed.breaks && book.parsed.breaks.includes(i));
+// A chapter that starts straight on its text (#62): nothing else on screen says that a new one begins. Not right after
+// a heading ("Partie I"), which already announces it.
+const cueAt = i => !!S.chapterCue && i > 0 && book.parsed.chapters.some(c => c.start === i)
+  && !book.parsed.headings.includes(i) && !book.parsed.headings.includes(i - 1);
 function clear() { clearTimeout(R.timer); R.timer = null; }
 
 function show(i, { instant = false } = {}) {
@@ -68,6 +72,8 @@ function show(i, { instant = false } = {}) {
   // First sentence of a new scene / point of view (#42): * * * above it, and the box fades in.
   const scene = !!S.sceneBreaks && sceneAt(R.idx);
   boxEl.classList.toggle('scene', scene);
+  const cue = cueAt(R.idx);
+  boxEl.classList.toggle('chap', cue);
   showPics(R.idx);
   boxEl.scrollTop = 0;
   updateHud();
@@ -79,6 +85,7 @@ function show(i, { instant = false } = {}) {
     ({ words: R.words, pos: R.wpos } = rsvpTokens(text)); R.wi = 0; R.phase = 'typing'; R.quote = quoteDepthAt(R.idx);
     // A scene change gets its own frame (* * * alone, #56) before the first word, instead of a mark over that word.
     if (scene) { boxEl.classList.remove('scene'); R.words.unshift(SCENE); R.wpos.unshift(null); }
+    if (cue) { boxEl.classList.remove('chap'); R.words.unshift(CHAP); R.wpos.unshift(null); }
     if (!R.paused) { if (eyeRestDue()) startRest(); else rsvpTick(); }
     return;
   }
@@ -154,6 +161,7 @@ function rsvpTokens(text) {
   return { words: out, pos };
 }
 const SCENE = '\u0000scene';                  // RSVP frame showing * * * alone (#56)
+const CHAP = '\u0000chap';                    // same for a new untitled chapter (#62)
 const EMPH_CLASS = { i: 'ital', b: 'bld' };
 function emphAt(i, [a, b]) {                   // classes of the book's italic / bold runs over [a, b) of sentence i
   return [...new Set(((book.parsed.styles || {})[i] || []).filter(([x, y]) => x < b && y > a).map(([, , k]) => EMPH_CLASS[k]))];
@@ -219,13 +227,13 @@ function renderWord(tok, dialogue, emph = []) {
   // Dialogue (#46) is a border, no longer italic: italic now means the book's own italic (#55).
   textEl.classList.toggle('dlg-border', dialogue && S.rsvpDialogue === 'border');
   textEl.classList.toggle('dlg-grey', dialogue && S.rsvpDialogue === 'grey');
-  textEl.classList.remove('scene-card');
+  textEl.classList.remove('scene-card', 'chap-card');
   for (const c of Object.values(EMPH_CLASS)) textEl.classList.toggle(c, emph.includes(c));
 }
-function renderScene() {
-  textEl.textContent = '*\u00a0\u00a0*\u00a0\u00a0*';
+function renderCard(chap) {
+  textEl.textContent = chap ? '' : '*\u00a0\u00a0*\u00a0\u00a0*';   // the chapter ornament is all CSS
   textEl.classList.remove('dlg-border', 'dlg-grey', ...Object.values(EMPH_CLASS));
-  textEl.classList.add('scene-card');
+  textEl.classList.add(chap ? 'chap-card' : 'scene-card');
   textEl.style.setProperty('--rsvp-n', 7);
 }
 
@@ -233,7 +241,8 @@ function rsvpTick() {
   if (R.paused || R.phase !== 'typing') return;
   if (R.wi >= R.words.length) return finishTyping();
   const w = R.words[R.wi++], q = R.quote;
-  if (w === SCENE) { renderScene(); R.timer = setTimeout(rsvpTick, SCENE_BEAT); return; }
+  if (w === SCENE) { renderCard(false); R.timer = setTimeout(rsvpTick, SCENE_BEAT); return; }
+  if (w === CHAP) { renderCard(true); R.timer = setTimeout(rsvpTick, Math.max(SCENE_BEAT, S.rsvpChapterPause)); return; }
   const opens = /[«“]/.test(w);
   q.depth = Math.max(0, q.depth + QUOTE_DELTA(w));
   renderWord(w, q.dash || q.depth > 0 || opens || /[»”]/.test(w), emphAt(R.idx, R.wpos[R.wi - 1]));
@@ -243,13 +252,14 @@ function rsvpTick() {
   R.timer = setTimeout(rsvpTick, 60000 / rsvpWpm() * pause);
 }
 
-// Chapter change (#51): one pause per chapter: on its title, or on the last word before it when it has none.
+// Chapter change (#51): one pause per chapter: on its title, or on the last word before it when it has none
+// (or on its ◆ frame when that is on, #62).
 const SCENE_BEAT = 1500;
 function chapterPauseAt(i) {
   if (!S.rsvp) return 0;
   const starts = i2 => book.parsed.chapters.some(c => c.start === i2);
   const heading = i2 => book.parsed.headings.includes(i2);
-  return heading(i) || (starts(i + 1) && !heading(i + 1)) ? S.rsvpChapterPause : 0;
+  return heading(i) || (starts(i + 1) && !heading(i + 1) && !cueAt(i + 1)) ? S.rsvpChapterPause : 0;
 }
 
 function finishTyping() {
@@ -261,7 +271,7 @@ function finishTyping() {
   R.fn.forEach(f => f.el.classList.remove('h'));
   R.shown = R.chars.length;
   R.phase = 'holding';
-  const extra = (picsAt.has(R.idx) ? 2500 : 0) + (S.sceneBreaks && !S.rsvp && sceneAt(R.idx + 1) ? SCENE_BEAT : 0)   // a beat before the scene changes (#42); RSVP: the * * * frame (#56)
+  const extra = (picsAt.has(R.idx) ? 2500 : 0) + (!S.rsvp && ((S.sceneBreaks && sceneAt(R.idx + 1)) || cueAt(R.idx + 1)) ? SCENE_BEAT : 0)   // a beat before the scene changes (#42); RSVP: the * * * frame (#56)
     + chapterPauseAt(R.idx);
   R.holdLeft = extra + (rsvp ? S.rsvpEndPause + (isDialogue(R.idx) ? S.rsvpDialoguePause : 0)
     : S.rsvp ? (chapterPauseAt(R.idx) ? 0 : S.autoBase) : S.autoBase + sentences()[R.idx].length * S.autoPerChar);
@@ -482,6 +492,7 @@ const SCHEMA = [
   ['typewriter', 'Typewriter effect', 'toggle'],
   ['cps', 'Typing speed', 'step', { step: 5, min: 5, max: 200, fmt: v => v + ' cps' }],
   ['sceneBreaks', 'Mark scene changes (* * *)', 'toggle'],
+  ['chapterCue', 'Mark untitled chapters (◆)', 'toggle'],
   ['RSVP & bionic'],
   ['bionic', 'Bionic reading', 'toggle'],
   ['rsvp', 'RSVP (word by word)', 'toggle'],
@@ -569,7 +580,7 @@ function set(key, value) {
   }
   S[key] = value;
   applySettings();
-  if (key === 'rsvp' || key === 'bionic' || key === 'sceneBreaks') show(R.idx, { instant: true });
+  if (key === 'rsvp' || key === 'bionic' || key === 'sceneBreaks' || key === 'chapterCue') show(R.idx, { instant: true });
   if (key === 'fullscreen') setFullscreen(S.fullscreen);              // inside the toggle's tap = allowed
   // Auto starts right away only from the HUD ▶ (a tap on the reader); from the Settings sheet it waits, paused (#39).
   if (key === 'auto') { if (S.auto) { audio.unlock(); if ($('#sheetBg').hidden) setPaused(false); if (R.phase === 'holding') hold(); else if (R.phase === 'done') next(true); } else if (R.phase === 'holding') clear(); }
